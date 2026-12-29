@@ -1,5 +1,5 @@
 //! The in-game AddOn API, the `engine` addon globals of the reference `_G`
-//! (`reference/3.3.5a-globals.tsv`), over a registry the host fills at discovery. A verb that names
+//! (`reference/12340/globals.tsv`), over a registry the host fills at discovery. A verb that names
 //! an addon takes a 1-based index or a name. `reason` is a token the stock UI splices into
 //! `getglobal("ADDON_"..reason)` (`UIParent.lua:642`), so its spelling is the contract. Verdicts
 //! come from [`super::addon_gate`], the reference's load gate (`0x5f7e90`).

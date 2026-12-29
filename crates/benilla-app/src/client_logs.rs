@@ -286,15 +286,20 @@ pub(crate) fn log_sound_init(detail: &str) {
     let Some(dir) = session_logs_dir() else {
         return;
     };
-    log_sound_init_under(&dir, detail);
+    log_sound_init_under(&dir, detail, crate::ui_script::is_tbc());
 }
 
-fn log_sound_init_under(dir: &Path, detail: &str) {
+fn log_sound_init_under(dir: &Path, detail: &str, tbc: bool) {
     let _ = std::fs::remove_file(dir.join("Sound.log"));
     let mut log = SOUND_LOG
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    log.write_line(dir, "=> Version 3.3.5 (12340) Jun 24 2010");
+    let version = if tbc {
+        "=> Version 2.4.3 (8606) Jul 10 2008"
+    } else {
+        "=> Version 3.3.5 (12340) Jun 24 2010"
+    };
+    log.write_line(dir, version);
     log.write_line(dir, "");
     log.write_line(dir, "=> Setting up Game Sound:");
     log.write_line(dir, " - SESound Engine Init");
@@ -408,15 +413,22 @@ mod tests {
         assert!(cpu.contains("  processors: "), "{cpu}");
         assert!(cpu.contains("\r\n"), "{cpu}");
 
-        log_sound_init_under(&logs, "Output: System Default");
+        log_sound_init_under(&logs, "Output: System Default", true);
         assert!(
             !logs.join("Sound.log").exists(),
             "SESound init deletes legacy Logs\\Sound.log"
         );
         let sound = std::fs::read_to_string(logs.join("SESound.log")).unwrap();
         assert!(
-            sound.contains("=> Version 3.3.5 (12340) Jun 24 2010\r\n"),
+            sound.contains("=> Version 2.4.3 (8606) Jul 10 2008\r\n"),
             "{sound}"
+        );
+        assert!(!sound.contains("12340"), "{sound}");
+        log_sound_init_under(&logs, "Output: System Default", false);
+        let legacy = std::fs::read_to_string(logs.join("SESound.log")).unwrap();
+        assert!(
+            legacy.contains("=> Version 3.3.5 (12340) Jun 24 2010\r\n"),
+            "{legacy}"
         );
         assert!(sound.contains("=> Setting up Game Sound:\r\n"), "{sound}");
         assert!(sound.contains(" - Output: System Default\r\n"), "{sound}");

@@ -1,8 +1,7 @@
 //! The reference surface as a gate: every global the engine puts in a bare VM is one the 3.3.5a
-//! client has (`reference/3.3.5a-globals.tsv`) or a commented entry on [`BEYOND_REFERENCE`], since
+//! client has (`reference/12340/globals.tsv`) or a commented entry on [`BEYOND_REFERENCE`], since
 //! addons branch on a global's presence; no prefix excuses an engine name, as a host seam belongs
-//! in Rust. The production load, core and layer, is `benilla-app`'s `ui_script::surface_gate`;
-//! what the reference has and benilla lacks is `scripts/api-coverage.sh`'s count.
+//! in Rust. The production load, core and layer, is `benilla-app`'s `ui_script::surface_gate`.
 
 use std::collections::HashSet;
 
@@ -22,15 +21,13 @@ const BEYOND_REFERENCE: &[&str] = &[
     "UnitIsPlusMob",
 ];
 
-/// `reference/3.3.5a-globals.tsv`'s names.
+/// `reference/12340/globals.tsv`'s names.
 fn reference() -> HashSet<String> {
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../reference/3.3.5a-globals.tsv"
+        "/../../reference/12340/globals.tsv"
     );
-    let text = std::fs::read_to_string(path).unwrap_or_else(|e| {
-        panic!("reading {path}: {e} — regenerate with scripts/gen-reference-wotlk-globals.py")
-    });
+    let text = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("reading {path}: {e}"));
     let names: HashSet<String> = text
         .lines()
         .filter(|l| !l.starts_with('#'))

@@ -1,6 +1,6 @@
 //! Every 3.3.5a world opcode's name, generated from AzerothCore
 //! `src/server/game/Server/Protocol/Opcodes.h` (1310 entries, deduped by number, sorted), cut at
-//! 12340's dispatch bound `0x51F` (`reference/3.3.5a-opcodes.tsv`):
+//! 12340's dispatch bound `0x51F` (`reference/12340/opcodes.tsv`):
 //!
 //! ```sh
 //! sed -n '/^enum Opcodes/,/^};/p' Opcodes.h \

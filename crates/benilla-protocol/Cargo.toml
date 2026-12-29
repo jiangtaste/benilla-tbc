@@ -3,7 +3,7 @@ name = "benilla-protocol"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "WoW 3.3.5a (build 12340) auth (SRP6) + world wire protocol and the benilla-auth and benilla-world CLIs"
+description = "Benilla TBC realm and world protocols, shared codecs and development tools"
 
 [lints]
 workspace = true

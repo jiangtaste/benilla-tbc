@@ -1,6 +1,5 @@
 //! `extended_launcher`: the client with a plugin of its own on top, started through
-//! [`benilla_app::run_with`] as a crate built on benilla starts it. A feature 3.3.5a does not have
-//! lives in a crate like this one, never in benilla.
+//! [`benilla_app::run_with`] for a shared-engine plugin. Use the `benilla` binary for TBC login.
 //!
 //! ```text
 //! cargo run -p benilla-app --example extended_launcher
@@ -21,24 +20,25 @@
 //!
 //! [dependencies]
 //! # `default-features = false`, or `--no-default-features` still builds benilla-app with `dev`.
-//! benilla-app = { git = "https://github.com/Onixaz/benilla-wotlk", default-features = false }
+//! benilla-app = { git = "https://github.com/jiangtaste/benilla-tbc", default-features = false }
 //! # benilla's version, adding no features: bevy's defaults bring its audio stack back.
 //! bevy = { version = "0.18.1", default-features = false }
 //!
 //! [build-dependencies]
-//! benilla-buildstamp = { git = "https://github.com/Onixaz/benilla-wotlk" }
+//! benilla-buildstamp = { git = "https://github.com/jiangtaste/benilla-tbc" }
 //!
 //! # Cargo reads `[patch]` and `[profile]` from the root manifest only, so benilla's are repeated:
 //! # without the patches the addon Lua, the mixer, the swapchain latency, Metal's staging
 //! # buffers and the query walk are not benilla's.
 //! [patch.crates-io]
-//! lua-src = { git = "https://github.com/Onixaz/benilla-wotlk" }
-//! kira = { git = "https://github.com/Onixaz/benilla-wotlk" }
-//! bevy_render = { git = "https://github.com/Onixaz/benilla-wotlk" }
-//! wgpu-hal = { git = "https://github.com/Onixaz/benilla-wotlk" }
-//! bevy_ecs = { git = "https://github.com/Onixaz/benilla-wotlk" }
-//! bevy_animation = { git = "https://github.com/Onixaz/benilla-wotlk" }
-//! bevy_light = { git = "https://github.com/Onixaz/benilla-wotlk" }
+//! lua-src = { git = "https://github.com/jiangtaste/benilla-tbc" }
+//! kira = { git = "https://github.com/jiangtaste/benilla-tbc" }
+//! bevy_render = { git = "https://github.com/jiangtaste/benilla-tbc" }
+//! bevy_reflect = { git = "https://github.com/jiangtaste/benilla-tbc" }
+//! wgpu-hal = { git = "https://github.com/jiangtaste/benilla-tbc" }
+//! bevy_ecs = { git = "https://github.com/jiangtaste/benilla-tbc" }
+//! bevy_animation = { git = "https://github.com/jiangtaste/benilla-tbc" }
+//! bevy_light = { git = "https://github.com/jiangtaste/benilla-tbc" }
 //!
 //! # The dev build; `assert_no_alloc` keeps its debug assertions, or `benilla-app` does
 //! # not build.

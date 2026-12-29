@@ -1,4 +1,4 @@
-//! A read-only MPQ reader for the 3.3.5a `Data/` chain: format V1/V2, every file stored whole,
+//! A read-only MPQ reader for the `Data/` chain: format V1/V2, every file stored whole,
 //! `COMPRESS`-flagged and sectored, or single-unit (one sector the size of the file, no offset
 //! table); no encrypted files, no PTCH patches. Anything else is a hard error.
 //!

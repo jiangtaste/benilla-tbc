@@ -2,7 +2,7 @@
 
 use mlua::{Lua, Variadic};
 
-/// Install `bit`: its eight functions (`reference/3.3.5a-shapes.tsv`), on 32-bit words.
+/// Install `bit`: its eight functions (`reference/12340/shapes.tsv`), on 32-bit words.
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     let bit = lua.create_table()?;
     // `__ftol2` (`0x88b9f6`): truncate to an integer and keep the low 32 bits.

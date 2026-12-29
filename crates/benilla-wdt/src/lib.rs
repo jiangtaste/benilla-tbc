@@ -1,4 +1,4 @@
-//! The 3.3.5a WDT (map tile table) reader, and the tile and world coordinate helpers.
+//! WDT map tile tables and helpers for tile and world coordinates.
 //!
 //! A `.wdt` holds `MVER`, `MPHD`, `MAIN` and, on a WMO-only map, `MWMO` and one `MODF`. `MAIN` is a
 //! 64×64 table of 8-byte entries whose flag bit 0 marks a tile with an `.adt`. `MPHD` dword 0 bit 0

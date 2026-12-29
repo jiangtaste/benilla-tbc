@@ -1,12 +1,7 @@
-//! `benilla`: a from-scratch World of Warcraft 3.3.5a (build 12340) client on Bevy. It opens the
-//! patch chain from the install (`$WOW_DATA`, `$WOW_INSTALL`, the project folder on a dev build,
-//! else beside the binary; `benilla_formats::install`), streams the world around the player through
-//! the `benilla-assets` `mpq://` pipeline, and runs the network session on a background thread
-//! ([`net`]).
-//!
-//! The world is loaded when a character enters it and released when they leave; the glue screens
-//! have no world behind them, so with no server the client sits at the login screen, as the
-//! reference does. The capture harness (`$WOW_CAPTURE`) boots straight in-world.
+//! Benilla TBC for macOS. [`run`] mounts the 2.4.3 (8606) archives from
+//! `BENILLA_TBC_LOCAL_DATA` and opens the login screen. Setting `BENILLA_TBC_CHARACTER`
+//! selects the local test workflow instead. The shared engine loads the world on entry
+//! and releases it on logout.
 
 // A player build's dead code is the seam working: with `--no-default-features` every symbol and
 // re-export only an instrument uses goes unused, and a `cfg` per item would spread seam knowledge
@@ -260,10 +255,10 @@ pub fn run(build: BuildId) -> AppExit {
             .unwrap_or_else(|| "enUS".into());
         // The realm localizes NPC and item replies using the login locale.
         // Match the archive fallback even before the UI has been mounted.
-        let locale = match benilla_formats::Chain::resolve_locale(data_dir, &locale) {
+        let locale = match benilla_formats::Chain::resolve_tbc_locale(data_dir, &locale) {
             Ok(installed) => installed,
             Err(err) => {
-                eprintln!("8606 locale selection: {err:#}");
+                eprintln!("Benilla TBC: check BENILLA_TBC_LOCAL_DATA ({err:#})");
                 return AppExit::error();
             }
         };
@@ -366,8 +361,8 @@ fn tbc_local_connection(
     Ok((TbcSceneConnection { session, character }, realm.clone()))
 }
 
-/// [`run`], plus `extend` adding a crate's own plugins: how a feature 1.12.1 lacks is built on top
-/// of benilla (`examples/extended_launcher.rs`), the build marked `extended` wherever it is named.
+/// Start the shared engine with a plugin extension (`examples/extended_launcher.rs`).
+/// Use [`run`] for the TBC login flow.
 /// `extend` gets the client fully built and runs before the probe fleet, which sees what it adds.
 pub fn run_with(build: BuildId, extend: impl FnOnce(&mut App)) -> AppExit {
     launch(build, Some(Box::new(extend)), None)
@@ -442,6 +437,13 @@ fn launch(build: BuildId, extend: Option<Extension<'_>>, tbc: Option<TbcStartup<
     if std::env::var("WOW_PROBE").as_deref() == Ok("list") {
         dev::print_probe_vars();
         return AppExit::Success;
+    }
+
+    // A normal launch must never silently fall back to the shared engine's older data layout.
+    // Extensions, standalone tools and unattended probes own their installation lookup.
+    if tbc.is_none() && extend.is_none() && !build.standalone && !run_mode::unattended() {
+        eprintln!("Benilla TBC: set BENILLA_TBC_LOCAL_DATA to your 2.4.3 (8606) Data directory.");
+        return AppExit::error();
     }
 
     // Every line that names the build says whether a crate on top extended it.
@@ -542,8 +544,7 @@ fn launch(build: BuildId, extend: Option<Extension<'_>>, tbc: Option<TbcStartup<
     }
 
     // The `mpq://` source must be registered before `AssetPlugin` (in `DefaultPlugins`) builds. The
-    // install is found by `benilla_formats::wow_data`, as everywhere; without one the source is
-    // absent and terrain loads fail gracefully.
+    // TBC launcher supplies the validated Data directory. Engine tools use their own resolver.
     let tbc_assets = tbc.is_some();
     let tbc_scene = tbc
         .as_ref()

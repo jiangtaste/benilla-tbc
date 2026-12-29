@@ -105,8 +105,11 @@ def main():
     root = Path(__file__).resolve().parents[1]
     op, *args = sys.argv[1:] or ["play"]
     if op == "play" and not args:
-        if os.environ.get("BENILLA_TBC_AUTH_PORT") != "23724":
+        port = os.environ.get("BENILLA_TBC_AUTH_PORT")
+        if port != "23724":
             sys.exit("Expected isolated QA auth port 23724")
+        # Interactive login reads WOW_HOST. Keep it on the same realm as auto-login.
+        os.environ["WOW_HOST"] = f"127.0.0.1:{port}"
         # Keep isolated clients silent without touching the user's game settings.
         if os.environ.get("BENILLA_QA_AUDIO") != "1":
             os.environ["WOW_NOSOUND"] = "1"

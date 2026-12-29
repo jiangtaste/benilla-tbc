@@ -1,4 +1,4 @@
-//! `docs/DEVIATIONS.md` against the decoder: every incoming 12340 opcode with no parse arm is
+//! `reference/12340/DEVIATIONS.md` against the decoder: every incoming 12340 opcode with no parse arm is
 //! listed under "Not decoded" or in [`SESSION_HANDLED`], and each listed one still has none.
 
 use std::collections::BTreeSet;
@@ -48,12 +48,12 @@ fn rows(page: &str) -> Vec<(String, u16, String)> {
 
 #[test]
 fn the_deviation_page_lists_exactly_the_opcodes_with_no_decoder() {
-    let reference: BTreeSet<u16> = repo_file("reference/3.3.5a-opcodes.tsv")
+    let reference: BTreeSet<u16> = repo_file("reference/12340/opcodes.tsv")
         .lines()
         .filter(|l| l.starts_with("0x"))
         .map(|l| hex(l.split('\t').next().unwrap()))
         .collect();
-    let page = rows(&repo_file("docs/DEVIATIONS.md"));
+    let page = rows(&repo_file("reference/12340/DEVIATIONS.md"));
 
     for (section, opcode, name) in &page {
         assert!(
@@ -91,6 +91,6 @@ fn the_deviation_page_lists_exactly_the_opcodes_with_no_decoder() {
         .collect();
     assert!(
         missing.is_empty(),
-        "no decoder, no row in docs/DEVIATIONS.md and not session-handled: {missing:?}"
+        "no decoder, no row in reference/12340/DEVIATIONS.md and not session-handled: {missing:?}"
     );
 }

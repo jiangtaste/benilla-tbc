@@ -1,6 +1,5 @@
-//! `benilla-formats`: the schema layer over the 3.3.5a (build 12340) asset formats, the patch chain
-//! ([`Chain`]) and the `benilla-extract` CLI. Data stays in raw WoW coordinates; the Bevy transform
-//! lives in `benilla`.
+//! Archive chains, asset schemas and conversion tools. Use [`Chain::open_tbc`] for 8606 data.
+//! World coordinates stay in the original game space until the renderer transforms them.
 
 use std::io::Cursor;
 use std::path::Path;

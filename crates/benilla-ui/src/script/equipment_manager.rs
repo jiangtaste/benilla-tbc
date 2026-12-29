@@ -937,7 +937,7 @@ fn install_item_verbs(lua: &Lua) -> mlua::Result<()> {
     // 1-based slot, location → entry: the equipment, the backpack and bags, and with a banker the
     // bank. A number outside 1..19 answers nothing; a slot name is its last
     // `PaperDollItemFrame.dbc` row's number less one, unbounded, where 12340 keeps the number and
-    // lists the slot after (`0x5e967f`, docs/DEVIATIONS.md); row 0 is refused (`0x5e9696`).
+    // lists the slot after (`0x5e967f`, reference/12340/DEVIATIONS.md); row 0 is refused (`0x5e9696`).
     g.set(
         "GetInventoryItemsForSlot",
         lua.create_function(|lua, args: MultiValue| {

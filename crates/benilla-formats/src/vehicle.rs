@@ -551,7 +551,7 @@ pub fn load_vehicles(chain: &mut Chain) -> Result<VehicleCatalog> {
 mod tests {
     use super::*;
 
-    /// The widths 12340's loaders check (`reference/3.3.5a-dbc.tsv`).
+    /// The widths 12340's loaders check (`reference/12340/dbc.tsv`).
     #[test]
     fn the_schemas_hold_the_reference_widths() {
         for (schema, cols, bytes) in [

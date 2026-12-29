@@ -1,4 +1,5 @@
-//! An M2 (MD20) model reader for WoW 3.3.5a. A model is MD20 version 264: a header of `M2Array`s
+//! MD20 model readers. The TBC path reads embedded views and animation tracks.
+//! The shared version 264 layout has a header of `M2Array`s
 //! (`count`, file `offset`), the arrays they name, its skin profiles in `<Model>NN.skin` and the
 //! keys of some sequences in `<Model><id>-<sub>.anim`. [`parse_m2`] reads the `.m2` with skin
 //! profile 0 and those `.anim` files, its tracks onto one timeline ([`Tracks264`]). Particle and

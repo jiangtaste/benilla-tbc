@@ -1,6 +1,6 @@
-//! Every DBC table benilla reads, with the width its loader holds the file to: the loader's own
-//! schema, or the packed width a hand parser checks. `reference/3.3.5a-dbc.tsv` holds the widths
-//! 12340's loaders check; `tests/dbc_coverage.rs` measures this registry against it.
+//! Baseline schemas and packed widths for the shared 12340 engine.
+//! `tests/dbc_coverage.rs` checks them against `reference/12340/dbc.tsv` and tracks
+//! separate 8606 schemas. The TBC loader checks its own widths against the files.
 
 use benilla_dbc::Schema;
 
@@ -12,7 +12,7 @@ macro_rules! tables {
         schemas { $($table:literal => $schema:expr,)* }
         packed { $($packed:literal => $width:expr,)* }
     ) => {
-        /// Every DBC table benilla reads, by file stem.
+        /// Baseline tables by file stem, excluding TBC-only tables.
         pub const READ_TABLES: &[&str] = &[$($table,)* $($packed,)*];
 
         /// Our schema for `table` (a file stem), the one its loader applies; `None` for a table

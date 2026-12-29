@@ -247,7 +247,7 @@ pub(crate) fn material_schema() -> Schema {
 /// 8606 uses a four-column liquid table. Its MCLQ material and animated sheet
 /// belong to the four legacy liquid classes.
 fn read_tbc_liquid_types(bytes: &[u8]) -> Result<LiquidTypes> {
-    let mut schema = Schema::new("LiquidType");
+    let mut schema = Schema::new("8606 LiquidType");
     for column in ["ID", "Name", "Type", "SpellID"] {
         schema.add_field(SchemaField::new(column, FieldType::UInt32));
     }

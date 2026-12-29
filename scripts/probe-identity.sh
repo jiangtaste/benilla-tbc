@@ -43,8 +43,7 @@ probe_identity() {
         if [ -z "${WOW_USER:-}" ] || [ -z "${WOW_PASS:-}" ] || [ -z "${WOW_CHAR:-}" ]; then
             echo "$tag: REFUSING — no account to log in as. A scripted run takes WOW_USER, WOW_PASS"
             echo "       and WOW_CHAR from the environment, all three, or from a .probe-identity file"
-            echo "       at the tree root, naming a test account on your server whose login kicks"
-            echo "       nobody (docs/CONTRIBUTING.md, \"Setting up\")."
+            echo "       at the tree root. Use a dedicated test account with no active session."
             return 1
         fi
         PROBE_USER="$WOW_USER"
@@ -81,8 +80,8 @@ probe_server_or_skip() {
     for port in $ports; do
         if ! (exec 3<>"/dev/tcp/$PROBE_HOST/$port") 2>/dev/null; then
             echo "$tag: SKIPPED — nothing listening on $PROBE_HOST:$port (auth $PROBE_AUTH_PORT; a local"
-            echo "       server also serves the world on 8085). Start your 3.3.5a server, or point"
-            echo "       WOW_HOST at it."
+            echo "       server also serves the world on 8085). Start the test server or set"
+            echo "       WOW_HOST to the test server's host and auth port."
             return 1
         fi
     done

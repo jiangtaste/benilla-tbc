@@ -1,8 +1,21 @@
-# 参与 Benilla TBC
+# 开发指南
 
-请说明问题出现时的 macOS 版本、芯片型号、游戏数据语言和程序版本。报告可复现的问题时，列出操作步骤、预期行为与实际结果。请先从日志中移除账号、角色名和本机路径。
+[项目首页](../README.md) · [配置与排错](README.md) · **简体中文** · [English](CONTRIBUTING.en.md)
 
-提交改动前，请在仓库根目录运行以下检查。
+## 从哪里开始
+
+本项目面向 2.4.3（8606）。先用[快速开始](../README.md)启动客户端，再根据问题选择入口。
+
+| 问题 | 代码入口 |
+| --- | --- |
+| 启动与登录 | [启动流程](../crates/benilla-app/src/lib.rs) · [本机登录](../crates/benilla-app/src/net/io/tbc.rs) |
+| 语言包与加载顺序 | [档案加载](../crates/benilla-formats/src/chain.rs) · [资源测试](../crates/benilla-formats/tests/tbc_assets.rs) |
+| 数据与界面 | [模型读取](../crates/benilla-m2/src/tbc.rs) · [界面脚本](../crates/benilla-ui/src/script) |
+| 世界会话 | [8606 消息](../crates/benilla-protocol/src/tbc.rs) · [进入世界](../crates/benilla-protocol/src/world/tbc_entry.rs) |
+
+## 提交前检查
+
+从仓库根目录执行。以下检查无需游戏数据或服务器。
 
 ```sh
 cargo fmt --all -- --check
@@ -10,4 +23,18 @@ cargo check --locked -p benilla --bin benilla
 python3 -B scripts/test_qa_macos.py
 ```
 
-涉及交互或画面的修改，请补充在 2.4.3（8606）上的验证步骤和结果。请勿提交游戏安装文件、账号配置、测试录像或构建产物。具体要求见[测试说明](METHOD.md)。
+修改资源、协议或界面后，请按[测试清单](METHOD.md)复测受影响的路径。报告问题时附上提交号、macOS 版本、芯片型号、语言、复现步骤和实际结果。请从日志中移除账号、角色名及本机路径。
+
+## 构建空间
+
+多次编译后可用 `du -sh target/debug` 查看占用。临时检查可用 `CARGO_INCREMENTAL=0 cargo check --locked -p benilla`。停止调试和编译后，`cargo clean --profile dev` 会清除调试缓存和可执行文件，下次启动需要重新编译。
+
+## 自动化测试
+
+2.4.3 的本机测试从[测试清单](METHOD.md)开始。共用引擎的脚本通过 `WOW_UNATTENDED=1` 声明无人值守，`WOW_CAPTURE` 和 `WOW_RIG` 也会启用该模式。[探针列表](../crates/benilla-app/src/capture/probe_env.rs)中的操作可能改变角色状态，请逐项核对版本，并使用隔离的测试账号。
+
+## 共用引擎
+
+[插件启动示例](../crates/benilla-app/examples/extended_launcher.rs)演示如何用 `run_with` 扩展引擎。2.4.3 客户端通过 `run` 进入本机登录流程。
+
+[回归资料](../reference)记录了共用引擎的历史行为。修改共享模块时保留原始格式和版本标记，单独验证 8606。不要提交客户端数据、安装目录中的界面文件、账号配置或本机测试记录。

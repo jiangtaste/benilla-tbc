@@ -92,7 +92,7 @@ fn lands(trainer: u64, expected: &[Option<u64>], services: &[TrainerSpell]) -> b
 }
 
 /// `SMSG_TRAINER_BUY_SUCCEEDED`, logged only: the reference registers no handler for it (absent
-/// from `reference/3.3.5a-opcodes.tsv`), the bought row repaints on `SMSG_LEARNED_SPELL`'s
+/// from `reference/12340/opcodes.tsv`), the bought row repaints on `SMSG_LEARNED_SPELL`'s
 /// re-evaluation, and AzerothCore sends no fresh list (`HandleTrainerBuySpellOpcode`).
 fn on_buy_succeeded(In(ev): In<SessionEvent>) {
     if let SessionEvent::TrainerBuySucceeded { trainer, spell_id } = ev {

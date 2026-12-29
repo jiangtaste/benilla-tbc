@@ -844,7 +844,7 @@ fn load_config(world: &mut World) {
                 // go at the next save rather than riding along as unknown keys.
                 for name in RETIRED_ROWS {
                     if cvars.retire_file_entry(name).is_some() {
-                        info!("config: {name} is not a 3.3.5a setting; dropped from the file");
+                        info!("config: dropped unrecognized setting {name} from the file");
                     }
                 }
             }

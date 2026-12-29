@@ -2,8 +2,8 @@
 # Decode the install's movies with benilla-cinematics and with ffmpeg, and diff them frame by
 # frame: every output frame's Adler-32 over the cropped Y, U and V planes, in output order.
 #
-#   scripts/movie-oracle.sh                       # every .avi under Data/<locale>/Interface/Cinematics
-#   scripts/movie-oracle.sh path/to/WOW_Intro_LK_800.avi
+#   BENILLA_TBC_LOCAL_DATA=/path/to/Data scripts/movie-oracle.sh
+#   scripts/movie-oracle.sh path/to/movie.avi
 #
 # ffmpeg is the oracle, with its C integer IDCT (`-idct simple`) and `-flags +bitexact`. A file
 # prints `ok N frames` when every frame matches, else the first differing frame. ffmpeg is a
@@ -17,7 +17,8 @@ ffmpeg=${FFMPEG:-$(command -v ffmpeg || echo /opt/homebrew/bin/ffmpeg)}
 if [ $# -gt 0 ]; then
     files=("$@")
 else
-    data=${WOW_DATA:-../wotlk-original/Data}
+    data=${BENILLA_TBC_LOCAL_DATA:-${WOW_DATA:-}}
+    [ -d "$data" ] || { echo "movie-oracle: set BENILLA_TBC_LOCAL_DATA to the 2.4.3 Data directory or pass an AVI file" >&2; exit 2; }
     files=()
     while IFS= read -r f; do files+=("$f"); done < <(find "$data" -ipath '*/Interface/Cinematics/*.avi' | sort)
 fi

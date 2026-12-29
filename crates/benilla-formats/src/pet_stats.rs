@@ -1,7 +1,6 @@
-//! `PetPersonality.dbc`, behind a hunter pet's happiness readout. `GetPetHappiness` buckets on its
-//! own, counting the row's thresholds the happiness power (`UNIT_FIELD_POWER5`) meets. 12340's row
-//! is `ID`, the name over sixteen locales and a mask, then the threshold and damage triples; 3.0
-//! dropped pet loyalty, so the loyalty-rate triple and `PetLoyalty.dbc` are gone from the install.
+//! Hunter pet happiness and loyalty. Build 8606 carries three extra loyalty modifiers
+//! in `PetPersonality.dbc` and localized ranks in `PetLoyalty.dbc`. The shared 12340
+//! layout ends after the damage modifiers and has no loyalty table.
 
 use std::collections::HashMap;
 
@@ -139,7 +138,7 @@ pub fn load_pet_loyalty_names(chain: &mut Chain) -> Result<HashMap<u32, String>>
     let bytes = chain
         .read_file(name)
         .with_context(|| format!("reading {name}"))?;
-    let mut schema = Schema::new("PetLoyalty");
+    let mut schema = Schema::new("8606 PetLoyalty");
     schema.add_field(SchemaField::new("ID", FieldType::UInt32));
     for i in 0..16 {
         schema.add_field(SchemaField::new(format!("Name{i}"), FieldType::String));

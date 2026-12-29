@@ -1,7 +1,7 @@
 //! The addon-only verbs still unbuilt (#399): engine globals 12340 registers that no stock
 //! FrameXML or GlueXML file calls, so no play session notices one missing. The list is exact and
 //! only shrinks: building one fails this gate until its name leaves the list. The ones left out on
-//! purpose are a second list, held to `docs/DEVIATIONS.md` and to staying unbuilt.
+//! purpose are a second list, held to `reference/12340/DEVIATIONS.md` and to staying unbuilt.
 
 use std::collections::HashSet;
 
@@ -47,7 +47,7 @@ const ADDON_ONLY_UNBUILT: &[&str] = &[
     "UploadSettings",
 ];
 
-/// Addon-only engine globals benilla leaves out on purpose, each a row of `docs/DEVIATIONS.md`'s
+/// Addon-only engine globals benilla leaves out on purpose, each a row of `reference/12340/DEVIATIONS.md`'s
 /// engine-verb table: Battle.net, the knowledge base, voice chat, arena spectating, minigames and the
 /// dance studio. Byte-sorted.
 const ADDON_ONLY_DEVIATED: &[&str] = &[
@@ -115,15 +115,13 @@ const ADDON_ONLY_DEVIATED: &[&str] = &[
     "VoicePushToTalkStop",
 ];
 
-/// `reference/3.3.5a-globals.tsv`'s `engine` names.
+/// `reference/12340/globals.tsv`'s `engine` names.
 fn reference_engine() -> HashSet<String> {
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../reference/3.3.5a-globals.tsv"
+        "/../../reference/12340/globals.tsv"
     );
-    let text = std::fs::read_to_string(path).unwrap_or_else(|e| {
-        panic!("reading {path}: {e} — regenerate with scripts/gen-reference-wotlk-globals.py")
-    });
+    let text = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("reading {path}: {e}"));
     text.lines()
         .filter(|l| !l.starts_with('#'))
         .filter_map(|l| {
@@ -162,7 +160,7 @@ fn the_list_names_reference_engine_globals_in_order() {
         .collect();
     assert!(
         stray.is_empty(),
-        "not an engine global in reference/3.3.5a-globals.tsv: {stray:?}"
+        "not an engine global in reference/12340/globals.tsv: {stray:?}"
     );
     let unordered: Vec<[&str; 2]> = ADDON_ONLY_UNBUILT
         .windows(2)
@@ -176,14 +174,14 @@ fn the_list_names_reference_engine_globals_in_order() {
 }
 
 /// A deviated verb stays unbuilt, is a 3.3.5a engine global, and has its row in
-/// `docs/DEVIATIONS.md`; the two lists share no name.
+/// `reference/12340/DEVIATIONS.md`; the two lists share no name.
 #[test]
 fn the_deviated_verbs_are_written_down_and_unbuilt() {
     let doc = std::fs::read_to_string(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../docs/DEVIATIONS.md"
+        "/../../reference/12340/DEVIATIONS.md"
     ))
-    .expect("docs/DEVIATIONS.md");
+    .expect("reference/12340/DEVIATIONS.md");
     let rows: HashSet<&str> = doc
         .lines()
         .filter_map(|l| l.strip_prefix("| `"))
@@ -194,7 +192,7 @@ fn the_deviated_verbs_are_written_down_and_unbuilt() {
     let mut wrong: Vec<String> = Vec::new();
     for name in ADDON_ONLY_DEVIATED {
         if !rows.contains(name) {
-            wrong.push(format!("{name}: no row in docs/DEVIATIONS.md"));
+            wrong.push(format!("{name}: no row in reference/12340/DEVIATIONS.md"));
         }
         if !engine.contains(*name) {
             wrong.push(format!("{name}: not an engine global of 3.3.5a"));

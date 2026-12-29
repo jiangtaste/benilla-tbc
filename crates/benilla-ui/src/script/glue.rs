@@ -21,7 +21,7 @@ pub enum VmKind {
     Glue,
 }
 
-/// The glue event table by id (`0xb6aff8`, written by `0x4dbc70`), `reference/3.3.5a-glue-events.tsv`.
+/// The glue event table by id (`0xb6aff8`, written by `0x4dbc70`), `reference/12340/glue-events.tsv`.
 /// While the glue state runs these are the only events: `RegisterEvent` matches a name against
 /// them case-insensitively and drops one they lack without an error.
 pub const GLUE_EVENTS: [&str; 41] = [

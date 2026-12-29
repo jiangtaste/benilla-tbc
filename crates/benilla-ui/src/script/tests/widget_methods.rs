@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Each class's registrar table in `reference/3.3.5a-shapes.tsv`.
+/// Each class's registrar table in `reference/12340/shapes.tsv`.
 const CLASS_TABLES: &[(&str, &str)] = &[
     ("ScriptObject", "t021"),
     ("Region", "t010"),
@@ -129,9 +129,9 @@ const UNBUILT: &[(&str, &str)] = &[
 fn class_methods() -> BTreeMap<&'static str, BTreeSet<String>> {
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../reference/3.3.5a-shapes.tsv"
+        "/../../reference/12340/shapes.tsv"
     );
-    let text = std::fs::read_to_string(path).expect("reference/3.3.5a-shapes.tsv");
+    let text = std::fs::read_to_string(path).expect("reference/12340/shapes.tsv");
     let mut out: BTreeMap<&'static str, BTreeSet<String>> = BTreeMap::new();
     for l in text.lines().filter(|l| !l.starts_with('#')) {
         let f: Vec<&str> = l.split('\t').collect();
@@ -305,7 +305,7 @@ const SHAPED: &[(&str, &str, &str)] = &[
     ("EditBox", "SetIndentedWordWrap", "1"),
 ];
 
-/// One `3.3.5a-shapes.tsv` row's return shape: the arities it allows (none when unknown) and its
+/// One `shapes.tsv` row's return shape: the arities it allows (none when unknown) and its
 /// kind alternatives (none when the trace is not `agree`).
 fn row_shape(class: &str, method: &str) -> (Vec<usize>, Vec<Vec<String>>) {
     let table = CLASS_TABLES
@@ -315,9 +315,9 @@ fn row_shape(class: &str, method: &str) -> (Vec<usize>, Vec<Vec<String>>) {
         .expect("a mapped class");
     let path = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../reference/3.3.5a-shapes.tsv"
+        "/../../reference/12340/shapes.tsv"
     );
-    let text = std::fs::read_to_string(path).expect("reference/3.3.5a-shapes.tsv");
+    let text = std::fs::read_to_string(path).expect("reference/12340/shapes.tsv");
     let f: Vec<&str> = text
         .lines()
         .map(|l| l.split('\t').collect::<Vec<_>>())

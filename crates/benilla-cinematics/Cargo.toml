@@ -3,7 +3,7 @@ name = "benilla-cinematics"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "The 3.3.5a pre-rendered movies: RIFF AVI demuxer and the MPEG-4 Part 2 subset they use"
+description = "RIFF AVI demultiplexer and MPEG-4 Part 2 decoder for client cinematics"
 
 [lints]
 workspace = true

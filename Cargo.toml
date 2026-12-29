@@ -6,7 +6,6 @@ members = ["crates/*"]
 version = "0.1.0"
 edition = "2021"
 license = "MIT OR Apache-2.0"
-authors = ["Juozas Polikevičius <onixaz@gmail.com>"]
 
 # A version two crates share is pinned in `[workspace.dependencies]`; feature additions stay per
 # crate. `image` stays per-crate: its consumers differ on default features, and a member cannot
@@ -49,8 +48,7 @@ avian3d = { version = "0.6", default-features = false, features = ["3d", "parry-
 clap = { version = "4.6.1", features = ["derive"] }
 sha1 = "0.10.6"
 
-# lua-src builds the addon VM's Lua 5.1.5, upstream's sources, as 3.3.5a embeds stock 5.1; the
-# reference facts and the command that checks them: `third_party/lua-src/BENILLA.md`.
+# The addon VM uses Lua 5.1.5. See `third_party/lua-src/BENILLA.md`.
 [patch.crates-io]
 lua-src = { path = "third_party/lua-src" }
 # kira 0.12.4, patched to compute spatial gains and the volume tween per output chunk and

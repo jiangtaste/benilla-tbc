@@ -1,5 +1,5 @@
 //! The verb-fired event gate: an event the reference fires on a verb's own call path
-//! (`reference/3.3.5a-verb-events.tsv`) must be fired by a file that registers the verb, since
+//! (`reference/12340/verb-events.tsv`) must be fired by a file that registers the verb, since
 //! stock Lua calls such a verb for its event (the trainer filter's commit, fires `TRAINER_UPDATE`).
 //! Otherwise the pair is declared in [`ELSEWHERE`] or [`GAP`], and the verb's own file must not
 //! fire it. The check is textual, so it cannot see a fire off the verb's path.
@@ -7,7 +7,7 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-/// One row of `reference/3.3.5a-verb-events.tsv`.
+/// One row of `reference/12340/verb-events.tsv`.
 struct Pair {
     verb: String,
     event: String,
@@ -80,9 +80,9 @@ const GAP: &[(&str, &str, &str)] = &[(
 fn table() -> Vec<Pair> {
     let tsv = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../reference/3.3.5a-verb-events.tsv"
+        "/../../reference/12340/verb-events.tsv"
     );
-    let text = std::fs::read_to_string(tsv).expect("reference/3.3.5a-verb-events.tsv");
+    let text = std::fs::read_to_string(tsv).expect("reference/12340/verb-events.tsv");
     text.lines()
         .filter(|l| !l.starts_with('#') && !l.starts_with("verb\t"))
         .filter_map(|l| {
@@ -172,7 +172,7 @@ fn every_event_the_reference_fires_from_a_verb_is_fired_by_the_verb_s_module() {
     for pair in table() {
         let (registrars, fires) = verb_module_fires(&src, &pair.verb, &pair.event);
         if registrars.is_empty() {
-            continue; // an unbuilt verb: `scripts/api-coverage.sh`'s queue
+            continue; // this verb has no implementation
         }
         seen += 1;
         if fires || declared.contains(&(pair.verb.as_str(), pair.event.as_str())) {

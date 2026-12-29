@@ -4,8 +4,8 @@
 
 ## Opcodes
 
-Of the 610 incoming world opcodes 12340 registers a handler for (`reference/3.3.5a-opcodes.tsv`),
-the ones benilla leaves undecoded on purpose. A test (`crates/benilla-protocol/tests/deviations.rs`)
+Of the 610 incoming world opcodes 12340 registers a handler for (`reference/12340/opcodes.tsv`),
+the ones benilla leaves undecoded on purpose. A test (`crates/benilla-protocol/tests/legacy_12340/deviations.rs`)
 holds this table to the decoder: an opcode with no parse arm must be listed under "Not decoded" or
 be a known gap with an open issue, and a listed one must still have none.
 
@@ -185,7 +185,7 @@ addon calls (#399).
 
 ## DBC tables
 
-Of the 241 tables 12340 loads (`reference/3.3.5a-dbc.tsv`), the ones benilla does not read on
+Of the 241 tables 12340 loads (`reference/12340/dbc.tsv`), the ones benilla does not read on
 purpose because nothing in 12340 makes them matter. Most are loaded at startup and never read
 again, so leaving them out matches 12340. Unread tables that are open work are listed with their
 issues in `NOT_READ` (`crates/benilla-formats/tests/dbc_coverage.rs`), not here.

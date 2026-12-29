@@ -2,11 +2,10 @@
 //!
 //! ```text
 //! cargo run -q -p benilla-ui --example dump_globals            # name<TAB>type, one per line
-//! cargo run -q -p benilla-ui --example dump_globals --members  # plus the stdlib tables' members
+//! cargo run -q -p benilla-ui --example dump_globals -- --members  # plus the stdlib tables' members
 //! ```
 //!
-//! The namespace is [`UiScript::new`]'s, the engine half before any FrameXML loads, which
-//! `scripts/api-coverage.sh` compares with `reference/3.3.5a-globals.tsv`. `--members` adds what `_G`
+//! The namespace comes from [`UiScript::new`] before FrameXML loads. `--members` adds what `_G`
 //! cannot show: the stdlib tables' members (`table.setn` is one) and the per-type metatables.
 use benilla_ui::script::UiScript;
 

@@ -1,5 +1,5 @@
 //! The glue screens' Lua surface, held to the reference's registrar tables in
-//! `reference/3.3.5a-shapes.tsv`: every function the glue VM ([`UiScript::new_glue`]) puts in `_G`
+//! `reference/12340/shapes.tsv`: every function the glue VM ([`UiScript::new_glue`]) puts in `_G`
 //! is one the glue state has, and every glue-state function is there or on [`NOT_YET`]. Then the
 //! glue state's frame types and event table.
 
@@ -10,7 +10,10 @@ use crate::widget::KindState;
 
 /// A vendored `reference/` table's data rows, split on tabs, the header row dropped.
 fn reference_rows(file: &str, header: &str) -> Vec<Vec<String>> {
-    let path = format!("{}/../../reference/{file}", env!("CARGO_MANIFEST_DIR"));
+    let path = format!(
+        "{}/../../reference/12340/{file}",
+        env!("CARGO_MANIFEST_DIR")
+    );
     let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("reading {path}: {e}"));
     text.lines()
         .filter(|l| !l.starts_with('#') && !l.is_empty())
@@ -50,7 +53,7 @@ const BEYOND: &[&str] = &[];
 
 /// Every function name the glue state has, and the glue tables' names alone.
 fn glue_state_names() -> (BTreeSet<String>, BTreeSet<String>) {
-    let shapes = reference_rows("3.3.5a-shapes.tsv", "name");
+    let shapes = reference_rows("shapes.tsv", "name");
     let mut allowed: BTreeSet<String> = BTreeSet::new();
     let mut glue: BTreeSet<String> = BTreeSet::new();
     for f in &shapes {
@@ -72,7 +75,7 @@ fn glue_state_names() -> (BTreeSet<String>, BTreeSet<String>) {
 /// Each glue registrar table has the row count its registrar loops.
 #[test]
 fn the_glue_tables_hold_their_rows() {
-    let shapes = reference_rows("3.3.5a-shapes.tsv", "name");
+    let shapes = reference_rows("shapes.tsv", "name");
     for (table, rows) in GLUE_TABLES {
         let n = shapes.iter().filter(|f| f[1] == table).count();
         assert_eq!(n, rows, "table {table}");
@@ -151,10 +154,10 @@ fn the_glue_vm_answers_the_glue_surface() {
     );
 }
 
-/// The glue event table in code is `reference/3.3.5a-glue-events.tsv`, by id.
+/// The glue event table in code is `reference/12340/glue-events.tsv`, by id.
 #[test]
 fn the_glue_event_table_matches_the_reference() {
-    let rows = reference_rows("3.3.5a-glue-events.tsv", "eventId");
+    let rows = reference_rows("glue-events.tsv", "eventId");
     assert_eq!(rows.len(), GLUE_EVENTS.len());
     for (id, row) in rows.iter().enumerate() {
         assert_eq!(row[0], id.to_string(), "ids run 0..41 in order");

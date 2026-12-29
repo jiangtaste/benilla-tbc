@@ -1,6 +1,6 @@
 //! The 3.3.5a surface of the production load as a gate: every global and widget method an addon
 //! reaches once the core and benilla's layer have loaded is one the 3.3.5a client has
-//! (`reference/3.3.5a-globals.tsv`), one the engine exposes, or a `Benilla`-prefixed name the layer
+//! (`reference/12340/globals.tsv`), one the engine exposes, or a `Benilla`-prefixed name the layer
 //! defines. The engine's own surface is gated on a bare VM in `benilla-ui`, name by name against
 //! the same table (`script::tests::reference_surface`, whose commented `BEYOND_REFERENCE` is the one
 //! allowlist) and method by method against each class's registrar tables
@@ -12,11 +12,11 @@ use benilla_ui::script::{widget_method_census, UiScript};
 
 use crate::local_state::test_env::ENV_LOCK;
 
-/// `reference/3.3.5a-globals.tsv`'s names.
+/// `reference/12340/globals.tsv`'s names.
 fn reference_globals() -> HashSet<&'static str> {
     let tsv = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../reference/3.3.5a-globals.tsv"
+        "/../../reference/12340/globals.tsv"
     ));
     let names: HashSet<&str> = tsv
         .lines()

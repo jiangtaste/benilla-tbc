@@ -224,12 +224,12 @@ fn every_sounding_catalog_row_also_has_text_to_show() {
 }
 
 /// Every `PETTAME_*` key `pet_tame_failure_key` returns, the fill for `ERR_TAME_FAILED`, is a
-/// reference global, checked against the in-tree `reference/3.3.5a-globals.tsv`.
+/// reference global, checked against the in-tree `reference/12340/globals.tsv`.
 #[test]
 fn every_pettame_key_is_a_real_reference_global() {
     let tsv = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../reference/3.3.5a-globals.tsv"
+        "/../../reference/12340/globals.tsv"
     );
     let text = std::fs::read_to_string(tsv).expect("the reference surface");
     let globals: BTreeSet<&str> = text

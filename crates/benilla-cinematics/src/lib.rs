@@ -1,4 +1,4 @@
-//! The 3.3.5a pre-rendered movies: the RIFF AVIs under `Data\<locale>\Interface\Cinematics\`.
+//! RIFF AVI playback for pre-rendered movies under `Data\<locale>\Interface\Cinematics\`.
 //!
 //! Each holds one DivX 5.03 video stream (MPEG-4 Part 2, Advanced Simple Profile) and one MP3
 //! stream. [`avi`] splits the file into its streams; [`Decoder`] turns the video chunks into

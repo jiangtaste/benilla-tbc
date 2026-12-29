@@ -171,14 +171,14 @@ mod tests {
     }
 
     /// The glue state's functions: the rows of the glue manager's registrar tables in
-    /// `reference/3.3.5a-shapes.tsv` (the glue core, character select and create, the realm
+    /// `reference/12340/shapes.tsv` (the glue core, character select and create, the realm
     /// list, and the tables it shares with the in-game state).
     fn glue_surface() -> BTreeSet<String> {
         const TABLES: [&str; 9] = [
             "t022", "t025", "t024", "t023", "t093", "t100", "t113", "t038", "t037",
         ];
         let path = format!(
-            "{}/../../reference/3.3.5a-shapes.tsv",
+            "{}/../../reference/12340/shapes.tsv",
             env!("CARGO_MANIFEST_DIR")
         );
         std::fs::read_to_string(&path)

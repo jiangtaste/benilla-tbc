@@ -114,6 +114,28 @@ class LauncherTest(unittest.TestCase):
                 with self.assertRaises(SystemExit):
                     launch["pace_launch"](Path(temp))
 
+    def test_play_keeps_interactive_login_on_the_isolated_port(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "scripts").mkdir()
+            script = shutil.copy2(Path(__file__).with_name("qa-macos.py"), root / "scripts")
+            stub = root / "target/debug/benilla"
+            stub.parent.mkdir(parents=True)
+            stub.write_text('#!/bin/sh\necho "$WOW_HOST"\n')
+            stub.chmod(0o755)
+            env = dict(PATH=os.environ["PATH"], WOW_HOST="127.0.0.1:3724")
+            for port in ("3724", "23724"):
+                env["BENILLA_TBC_AUTH_PORT"] = port
+                job = subprocess.run([script, "play"], env=env, capture_output=True,
+                                     text=True, timeout=5)
+                if port == "23724":
+                    self.assertEqual(job.returncode, 0, job.stderr)
+                    self.assertEqual(job.stdout.strip(), "127.0.0.1:23724")
+                else:
+                    self.assertNotEqual(job.returncode, 0)
+                    self.assertIn("Expected isolated QA auth port", job.stderr)
+                    self.assertFalse(job.stdout)
+
     def test_account_waiters_do_not_take_slots(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)

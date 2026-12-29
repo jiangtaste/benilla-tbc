@@ -1,5 +1,5 @@
 //! The event argument-shape gate: every fire site with a literal name against
-//! `reference/3.3.5a-events.tsv`, since an event name is a plain string at both ends.
+//! `reference/12340/events.tsv`, since an event name is a plain string at both ends.
 //!
 //! The table's `conf` is `advisory` (a producer is attributed and its shapes are real, but another
 //! computed-id path may add one) or `none` (no producer was proved, which does not mean there is
@@ -8,7 +8,7 @@
 //! `ScriptValue::` element's kind is asserted; any other argument counts toward the arity alone.
 use std::collections::BTreeMap;
 
-/// One row of `reference/3.3.5a-events.tsv`.
+/// One row of `reference/12340/events.tsv`.
 struct Row {
     /// The alternatives, each a per-slot kind list. `%s` -> `s`, `%d`/`%u`/`%f` -> `n`.
     shapes: Vec<Vec<char>>,
@@ -36,9 +36,9 @@ const COMPUTED_SHAPES: &[(&str, &str, &str)] = &[
 fn table() -> BTreeMap<String, Row> {
     let tsv = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../reference/3.3.5a-events.tsv"
+        "/../../reference/12340/events.tsv"
     );
-    let text = std::fs::read_to_string(tsv).expect("reference/3.3.5a-events.tsv");
+    let text = std::fs::read_to_string(tsv).expect("reference/12340/events.tsv");
     let mut out = BTreeMap::new();
     for line in text.lines() {
         if line.starts_with('#') || line.starts_with("name\t") {

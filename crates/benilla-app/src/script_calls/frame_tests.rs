@@ -1789,7 +1789,7 @@ fn every_targeting_stop_ends_the_cursors_cast_quietly_then_stops_the_repeat() {
     );
 }
 
-/// A pet cursor's stop runs the finish's selection update only for our pet (`0x805504`, `0x7fe8d0`: our `UNIT_FIELD_CHARM`, else `UNIT_FIELD_SUMMON`); another held caster still has its end signalled (`0x806358`). A caster gone skips both (`0x806345` -> `0x80636e`), the word cleared all the same (a 12340 bug fixed, docs/DEVIATIONS.md), and the repeat stop still runs (`0x806375`).
+/// A pet cursor's stop runs the finish's selection update only for our pet (`0x805504`, `0x7fe8d0`: our `UNIT_FIELD_CHARM`, else `UNIT_FIELD_SUMMON`); another held caster still has its end signalled (`0x806358`). A caster gone skips both (`0x806345` -> `0x80636e`), the word cleared all the same (a 12340 bug fixed, reference/12340/DEVIATIONS.md), and the repeat stop still runs (`0x806375`).
 #[test]
 fn a_pet_cursors_stop_updates_the_selection_for_our_pet_alone() {
     let pet = crate::spell::CastCommit::Pet { caster: PET };

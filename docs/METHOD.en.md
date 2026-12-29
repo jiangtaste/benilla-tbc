@@ -1,0 +1,44 @@
+# 2.4.3 test checklist
+
+[Project home](../README.en.md) · [Development](CONTRIBUTING.en.md) · [简体中文](METHOD.md) · **English**
+
+## Offline checks
+
+Check archive order, mixed-version directory rejection and table definitions. The protocol tests simulate login and world entry over loopback. No game installation or running server is required.
+
+```sh
+cargo test --locked -p benilla-formats --lib tbc
+cargo test --locked -p benilla-formats --test dbc_coverage
+cargo test --locked -p benilla-protocol --lib tbc
+```
+
+## Simplified Chinese data tests
+
+Use a build 8606 installation with only the `zhCN` locale. This subshell clears the older test path override, checks that the archives open and runs the asset suite and opt-in data tests. No server is needed.
+
+```sh
+(
+  set -e
+  unset BENILLA_TBC_DATA
+  export BENILLA_TBC_LOCAL_DATA="/path/to/TBC/Data"
+  export BENILLA_TBC_LOCALE=zhCN
+  cargo run --locked -p benilla-formats --example which_archive
+  cargo test --locked -p benilla-formats --test tbc_assets
+  cargo test --locked -p benilla-formats --lib tbc -- --include-ignored
+)
+```
+
+Check that the archive report starts with `2.4.3 (8606) zhCN`. The asset tests cover maps, models, inventory icons, skills, liquid types, pet loyalty and sound catalogs. Some tests return early without a data path, so keep the archive check in the sequence.
+
+## Local server checks
+
+Use a dedicated account on your [local test server](README.en.md). A second login may disconnect an existing session.
+
+| Action | Expected result |
+| --- | --- |
+| Sign in from the login screen | The realm is selectable, the character list loads and the interface matches the installed locale. |
+| Enter the world with a test character | Terrain and models appear. Movement updates the character’s position. |
+| Open the map, bags and skills | The current area, item icons and skill names appear. Closing the windows restores control. |
+| Log out to the character list and re-enter | The client returns to the list and reconnects without an unexpected disconnect or crash. |
+
+Auto-login can create a character. The isolated launcher `scripts/qa-macos.py play` requires `BENILLA_TBC_AUTH_PORT=23724` and directs both login modes to `127.0.0.1:23724`. Use the quick start for regular logins. Record the steps you ran and mark any skipped checks as unverified.

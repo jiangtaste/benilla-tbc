@@ -1,4 +1,4 @@
-//! A reader for 3.3.5a's monolithic root ADTs: IFF chunks (a reversed magic, a `u32` size, the
+//! A reader for monolithic root ADTs: IFF chunks (a reversed magic, a `u32` size, the
 //! payload) holding the asset names, the placements, the `MH2O` terrain liquid and 256 `MCNK`
 //! terrain chunks.
 

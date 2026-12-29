@@ -313,7 +313,7 @@ pub(super) fn last_slot_id_by_name(model: &Model, name: &str) -> Option<i64> {
 }
 
 /// The slot reader (`0x5e7c00`), 0-based: a number less one (`0x5e7c2c`), a slot name's row
-/// number less one too, where 12340 keeps it a slot higher (`0x5e7c9e`, docs/DEVIATIONS.md),
+/// number less one too, where 12340 keeps it a slot higher (`0x5e7c9e`, reference/12340/DEVIATIONS.md),
 /// anything else the callers' 0; `None` off the whitelist.
 pub(super) fn inventory_slot_arg(lua: &Lua, v: &Value) -> mlua::Result<Option<i32>> {
     let slot0 = match lua.coerce_number(v.clone())? {
@@ -2099,7 +2099,7 @@ mod tests {
     }
 
     /// The slot reader reads a name as its own slot, as its number (12340 reads the slot after,
-    /// `0x5e7c9e`, docs/DEVIATIONS.md); an unknown name and a non-number read as slot 1.
+    /// `0x5e7c9e`, reference/12340/DEVIATIONS.md); an unknown name and a non-number read as slot 1.
     #[test]
     fn a_slot_name_reads_as_the_slot_it_names() {
         let mut s = UiScript::new().unwrap();

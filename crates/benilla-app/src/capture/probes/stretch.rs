@@ -1,4 +1,4 @@
-//! The stretch driver's verbs (`WOW_STRETCH=<name>`): a scripted quest stretch (`scripts/stretch.sh`)
+//! The stretch driver's verbs (`WOW_STRETCH=<name>`): a local quest script
 //! runs as a `WOW_PROBE_LUA` chunk, and these are the extra `Probe*` verbs it needs to walk, find,
 //! use, record and judge. A stretch ends by its verdict, by `WOW_PROBE_EXIT_AT` (a timeout, a fail)
 //! or by the wire audit (`crate::net::wire_audit`); the exit code says which ([`exit_code`]).

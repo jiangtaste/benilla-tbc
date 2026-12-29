@@ -3,7 +3,7 @@ name = "benilla-warden"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "WoW 3.3.5a Warden answered natively: its streams, module handshake, hash and checks"
+description = "Legacy Warden module support for the shared engine"
 
 [lints]
 workspace = true

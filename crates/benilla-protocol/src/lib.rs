@@ -1,5 +1,5 @@
-//! The WoW 3.3.5a (build 12340) wire protocol: [`auth`] for realmd (login protocol version 8),
-//! [`world`] and [`events`] for the world server. SRP6 and the header crypto are `benilla-srp`'s.
+//! Use [`logon_tbc`] and [`tbc`] for build 8606. Shared codecs and the older session
+//! layout remain available to the engine and its regression tests.
 
 pub mod auth;
 pub mod events;

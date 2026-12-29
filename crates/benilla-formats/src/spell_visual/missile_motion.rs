@@ -125,7 +125,7 @@ pub(crate) fn parse_missile_motions(bytes: &[u8]) -> Result<HashMap<u32, Missile
 mod tests {
     use super::*;
 
-    /// The width 12340's loader checks (`reference/3.3.5a-dbc.tsv`).
+    /// The width 12340's loader checks (`reference/12340/dbc.tsv`).
     #[test]
     fn the_schema_holds_the_reference_width() {
         let s = spell_missile_motion_schema();

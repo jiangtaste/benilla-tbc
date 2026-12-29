@@ -1,13 +1,11 @@
 //! 3.3.5a `SMSG_MESSAGECHAT`: lines captured from AzerothCore must decode whole into the shared
 //! `ChatMessage`, in 1.12.1's type numbering, and never through the 1.12.1 reader.
 
-mod common;
-
+use crate::common::hx;
 use benilla_protocol::messages::{
     self, opcode, ChatMessage, CHAT_MSG_MONSTER_SAY, CHAT_MSG_SYSTEM,
 };
 use benilla_protocol::ServerPacket;
-use common::hx;
 
 /// `.gps`'s first answer line, a system line (type 0): 47 bytes.
 const GPS_OUTDOORS: &str = concat!(

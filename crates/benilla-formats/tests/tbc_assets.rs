@@ -6,12 +6,21 @@ use benilla_formats::{
 };
 use benilla_m2::{parse_tbc_animation, parse_tbc_geometry};
 
+// The older test-only setting remains an explicit override for separate zhCN fixtures.
+fn tbc_data() -> Option<PathBuf> {
+    let data = std::env::var_os("BENILLA_TBC_DATA")
+        .or_else(|| std::env::var_os("BENILLA_TBC_LOCAL_DATA"))
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from);
+    if data.is_none() {
+        eprintln!("Skipping 8606 asset test: set BENILLA_TBC_LOCAL_DATA to a zhCN Data folder.");
+    }
+    data
+}
+
 #[test]
 fn tbc_chinese_map_and_model_data() {
-    let Some(data) = std::env::var_os("BENILLA_TBC_DATA").map(PathBuf::from) else {
-        eprintln!("Set BENILLA_TBC_DATA to a 2.4.3 zhCN Data directory to run this test.");
-        return;
-    };
+    let Some(data) = tbc_data() else { return };
     let mut chain = Chain::open_tbc(&data, "zhCN").expect("open 8606 patch chain");
     let maps = load_map_catalog(&mut chain).expect("parse 8606 Map.dbc");
     assert_eq!(maps.len(), 83);
@@ -157,9 +166,7 @@ fn tbc_chinese_map_and_model_data() {
 
 #[test]
 fn tbc_chinese_spell_and_skill_catalogs() {
-    let Some(data) = std::env::var_os("BENILLA_TBC_DATA").map(PathBuf::from) else {
-        return;
-    };
+    let Some(data) = tbc_data() else { return };
     let mut chain = Chain::open_tbc(&data, "zhCN").expect("open 8606 patch chain");
     let spells = benilla_formats::load_spell_catalog(&mut chain).expect("8606 Spell.dbc");
     let heal = spells.get(635).expect("Holy Light");
@@ -192,9 +199,7 @@ fn tbc_chinese_spell_and_skill_catalogs() {
 
 #[test]
 fn tbc_backpack_items_resolve_their_icons() {
-    let Some(data) = std::env::var_os("BENILLA_TBC_DATA").map(PathBuf::from) else {
-        return;
-    };
+    let Some(data) = tbc_data() else { return };
     let mut chain = Chain::open_tbc(&data, "zhCN").expect("open 8606 patch chain");
     let items = benilla_formats::load_item_dbc(&mut chain).expect("8606 Item.dbc");
     let art = benilla_formats::load_item_display_catalog(&mut chain).expect("8606 item art");
@@ -211,9 +216,7 @@ fn tbc_backpack_items_resolve_their_icons() {
 
 #[test]
 fn tbc_world_map_resolves_northshire_to_elwynn() {
-    let Some(data) = std::env::var_os("BENILLA_TBC_DATA").map(PathBuf::from) else {
-        return;
-    };
+    let Some(data) = tbc_data() else { return };
     let mut chain = Chain::open_tbc(&data, "zhCN").expect("open 8606 patch chain");
     let areas = benilla_formats::load_area_table_catalog(&mut chain).expect("8606 areas");
     let zone = areas.top_zone(9).expect("Northshire has a zone");
@@ -240,10 +243,7 @@ fn tbc_world_map_resolves_northshire_to_elwynn() {
 
 #[test]
 fn tbc_installed_locales_load_death_and_taxi_interface_data() {
-    let Some(data) = std::env::var_os("BENILLA_TBC_DATA").map(PathBuf::from) else {
-        eprintln!("Set BENILLA_TBC_DATA to a 2.4.3 Data directory to run this test.");
-        return;
-    };
+    let Some(data) = tbc_data() else { return };
     let probe = Chain::open_tbc(&data, "enUS").expect("mount an installed 8606 locale");
     let installed = &probe.locale().existing;
     assert!(
@@ -278,10 +278,23 @@ fn tbc_installed_locales_load_death_and_taxi_interface_data() {
 }
 
 #[test]
+fn tbc_liquids_and_pet_loyalty_use_the_8606_layouts() {
+    let Some(data) = tbc_data() else { return };
+    let mut chain = Chain::open_tbc(&data, "zhCN").expect("open 8606 patch chain");
+    let liquids = benilla_formats::load_liquid_types(&chain).expect("8606 LiquidType");
+    assert!(liquids.get(1).is_some());
+    let ranks = benilla_formats::load_pet_loyalty_names(&mut chain).expect("8606 PetLoyalty");
+    // The zhCN table includes a seventh localized entry and an unused English fallback.
+    // The pet UI looks up each rank by its server ID.
+    for id in 1..=7 {
+        assert!(ranks[&id].contains(&format!("等级 {id}")), "rank {id}");
+    }
+    assert!(ranks[&8].ends_with("Unused"));
+}
+
+#[test]
 fn tbc_lfg_activities_use_the_mounted_locale() {
-    let Some(data) = std::env::var_os("BENILLA_TBC_DATA").map(PathBuf::from) else {
-        return;
-    };
+    let Some(data) = tbc_data() else { return };
     let chain = Chain::open_tbc(&data, "zhCN").expect("open 8606 patch chain");
     let entries = benilla_formats::load_tbc_lfg_entries(&chain).expect("parse 8606 LFG activities");
     assert!(entries.contains(&(1, "哀嚎洞穴".to_owned(), 1)));
@@ -290,10 +303,7 @@ fn tbc_lfg_activities_use_the_mounted_locale() {
 
 #[test]
 fn tbc_sound_catalogs_resolve_northshire() {
-    let Some(data) = std::env::var_os("BENILLA_TBC_DATA").map(PathBuf::from) else {
-        eprintln!("Set BENILLA_TBC_DATA to a 2.4.3 zhCN Data directory to run this test.");
-        return;
-    };
+    let Some(data) = tbc_data() else { return };
     let mut chain = Chain::open_tbc(&data, "zhCN").expect("open 8606 patch chain");
     let sounds = benilla_formats::load_sound_kit_catalog(&mut chain).expect("8606 sound entries");
     let zones = benilla_formats::load_area_sound_catalog(&mut chain).expect("8606 zone audio");
@@ -335,10 +345,7 @@ fn tbc_sound_catalogs_resolve_northshire() {
 
 #[test]
 fn tbc_versioned_gameplay_catalogs_load() {
-    let Some(data) = std::env::var_os("BENILLA_TBC_DATA").map(PathBuf::from) else {
-        eprintln!("Set BENILLA_TBC_DATA to a 2.4.3 zhCN Data directory to run this test.");
-        return;
-    };
+    let Some(data) = tbc_data() else { return };
     use benilla_formats as f;
     let mut chain = f::Chain::open_tbc(&data, "zhCN").expect("open 8606 patch chain");
     let gt = f::load_game_tables(&mut chain).expect("8606 character stat tables");
@@ -396,9 +403,7 @@ fn tbc_versioned_gameplay_catalogs_load() {
 
 #[test]
 fn tbc_chinese_pet_food_uses_its_locale_column() {
-    let Some(data) = std::env::var_os("BENILLA_TBC_DATA").map(PathBuf::from) else {
-        return;
-    };
+    let Some(data) = tbc_data() else { return };
     let mut chain = Chain::open_tbc(&data, "zhCN").expect("open 8606 patch chain");
     let families = benilla_formats::load_creature_families(&mut chain).expect("load pet families");
     let foods = benilla_formats::load_pet_food_names(&mut chain).expect("load pet foods");

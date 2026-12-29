@@ -2004,7 +2004,7 @@ mod tests {
             1,
             "UpdateSpells must fire SPELLS_CHANGED synchronously, as the event signal does"
         );
-        // Zero returns, `reference/3.3.5a-shapes.tsv`'s `arity = 0 (exact)`.
+        // Zero returns, `reference/12340/shapes.tsv`'s `arity = 0 (exact)`.
         assert_eq!(s.arity("UpdateSpells()").unwrap(), 0);
         assert!(s.errors().is_empty(), "errors: {:?}", s.errors());
     }

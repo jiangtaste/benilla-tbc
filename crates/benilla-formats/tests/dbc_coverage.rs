@@ -1,21 +1,15 @@
-//! benilla's DBC tables against 12340's (`reference/3.3.5a-dbc.tsv`, generated from the client's
-//! table loaders): each table benilla reads is one 12340 loads, held to the width 12340's loader
-//! checks; each table 12340 reads is read here or listed in [`NOT_READ`]; and each table has one
-//! schema in this crate, as a second copy is how a reader goes on parsing a layout the table no
-//! longer has.
-//!
-//! A table comes in with the feature that reads it, never on its own: a schema nothing reads is
-//! checked for its width alone. Its TSV row counts 12340's readers and names the Lua bindings and
-//! opcode handlers among them, and those are the spec for both the schema's fields and the
-//! feature. A table read only through helpers is followed up to the
-//! binding or handler that calls them, and the readers are a floor: a read through a computed
-//! pointer is not listed. A table several features read lands with the first of them. Where
-//! benilla serves a table's rows from a constant, reading the table replaces the constant.
+//! Check the shared registry against the original 12340 widths. A build 8606 loader
+//! may have a different schema for the same filename or use a TBC-only table.
+//! Check those labels separately and exercise the loaders in `tests/tbc_assets.rs`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use benilla_formats::{dbc_width, READ_TABLES};
+
+/// Dedicated 8606 schemas, identified by the build prefix on their diagnostic label.
+/// Shared schemas with version-dependent fields still use their common table name.
+const TBC_SCHEMAS: &[&str] = &["LfgDungeons", "LiquidType", "PetLoyalty"];
 
 /// Tables 12340 reads that benilla does not, each with what it backs in the reference and the
 /// open issue that builds it, where one does.
@@ -53,7 +47,7 @@ struct Table {
 }
 
 fn reference() -> BTreeMap<String, Table> {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference/3.3.5a-dbc.tsv");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference/12340/dbc.tsv");
     let text = std::fs::read_to_string(&path).unwrap();
     let mut lines = text.lines().filter(|l| !l.starts_with('#'));
     let header: Vec<&str> = lines.next().unwrap().split('\t').collect();
@@ -250,7 +244,7 @@ fn the_scan_sees_each_way_a_table_is_named() {
 }
 
 #[test]
-fn every_table_is_declared_once() {
+fn every_schema_is_declared_once_per_build() {
     let mut sites: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for (at, text) in loader_sources() {
         for name in schema_names(&text) {
@@ -258,6 +252,15 @@ fn every_table_is_declared_once() {
         }
     }
     assert!(sites.len() > 50, "the scan found the schemas: {sites:?}");
+    let tbc: BTreeSet<_> = sites
+        .keys()
+        .filter_map(|name| name.strip_prefix("8606 "))
+        .collect();
+    assert_eq!(
+        tbc,
+        TBC_SCHEMAS.iter().copied().collect(),
+        "8606 loader schemas"
+    );
     let doubled: Vec<_> = sites.iter().filter(|(_, at)| at.len() > 1).collect();
     assert!(
         doubled.is_empty(),
@@ -271,14 +274,23 @@ fn the_registry_names_every_table_a_loader_reads() {
     assert_eq!(read.len(), READ_TABLES.len(), "a table registered twice");
     let mut missing = BTreeMap::new();
     for (at, text) in loader_sources() {
-        for name in schema_names(&text).into_iter().chain(dbc_paths(&text)) {
-            if !read.contains(name.as_str()) {
+        for label in schema_names(&text) {
+            let known = match label.strip_prefix("8606 ") {
+                Some(name) => TBC_SCHEMAS.contains(&name),
+                None => read.contains(label.as_str()),
+            };
+            if !known {
+                missing.insert(label, at.clone());
+            }
+        }
+        for name in dbc_paths(&text) {
+            if !read.contains(name.as_str()) && !TBC_SCHEMAS.contains(&name.as_str()) {
                 missing.insert(name, at.clone());
             }
         }
     }
     assert!(
         missing.is_empty(),
-        "loaders read tables `dbc_tables.rs` does not register: {missing:?}"
+        "loaders read tables unregistered for their build: {missing:?}"
     );
 }

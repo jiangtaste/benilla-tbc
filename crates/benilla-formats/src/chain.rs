@@ -188,11 +188,26 @@ pub fn data_locale(path: &Path) -> Result<String> {
 }
 
 impl Chain {
+    /// Validate the 8606 layout before the launcher contacts a realm or creates a character.
+    /// This checks filenames only. [`Self::open_tbc`] opens the archives at startup.
+    pub fn resolve_tbc_locale(path: &Path, wanted: &str) -> Result<&'static str> {
+        let (files, _) = data_listing(path)?;
+        tbc_locale(&files, wanted)
+            .with_context(|| format!("{} is not a 2.4.3 (8606) Data folder", path.display()))
+    }
+
     /// Select the installed locale before the login handshake, without opening the archives.
     pub fn resolve_locale(path: &Path, wanted: &str) -> Result<&'static str> {
         let (files, _) = data_listing(path)?;
         locale::resolve(&files, wanted).context("no locale folder holds the locale archives")
     }
+}
+
+fn tbc_locale(files: &[String], wanted: &str) -> Result<&'static str> {
+    let folder =
+        locale::resolve(files, wanted).context("no locale folder holds the locale archives")?;
+    mount_order(&TBC_LAYOUT, files, folder)?;
+    Ok(folder)
 }
 
 /// A `Data` directory's files, its subfolders' as `dir/file`, and its subfolders.
@@ -407,6 +422,16 @@ mod tests {
     }
 
     #[test]
+    fn tbc_preflight_requires_the_expansion_and_rejects_a_mixed_install() {
+        let mut files = owned(&["common.MPQ", "zhCN/locale-zhCN.MPQ"]);
+        assert!(tbc_locale(&files, "zhCN").is_err());
+        files.push("expansion.MPQ".into());
+        assert_eq!(tbc_locale(&files, "enUS").unwrap(), "zhCN");
+        files.push("LichKing.mpq".into());
+        assert!(tbc_locale(&files, "zhCN").is_err());
+    }
+
+    #[test]
     fn tbc_rejects_wrath_archives() {
         assert!(mount_order(&TBC_LAYOUT, &wotlk_install(), "enUS").is_err());
     }
@@ -535,7 +560,7 @@ fn tbc_login_locale_matches_mounted_fallback() {
     let data = std::env::var_os("BENILLA_TBC_LOCAL_DATA").unwrap();
     let path = Path::new(&data);
     for wanted in ["zhCN", "frFR", "enUS"] {
-        let selected = Chain::resolve_locale(path, wanted).unwrap();
+        let selected = Chain::resolve_tbc_locale(path, wanted).unwrap();
         let mounted = Chain::open_tbc(path, wanted).unwrap();
         assert_eq!(selected, "zhCN");
         assert_eq!(selected, mounted.locale().script_name());

@@ -3,7 +3,7 @@ name = "benilla-m2"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "M2 (MD20) model reader for WoW 3.3.5a (build 12340)"
+description = "MD20 model, geometry and animation readers"
 
 [lints]
 workspace = true

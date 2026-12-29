@@ -1,4 +1,4 @@
-//! The return-shape gate: `reference/3.3.5a-shapes.tsv`, every binding the 12340 client registers,
+//! The return-shape gate: `reference/12340/shapes.tsv`, every binding the 12340 client registers,
 //! against what this client answers.
 //!
 //! The table says per row what to trust (`reference/README.md`): arity where `arity_conf` is
@@ -70,9 +70,9 @@ fn rows() -> Vec<Row> {
 fn rows_of_kind(kind: &str) -> Vec<Row> {
     let tsv = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../reference/3.3.5a-shapes.tsv"
+        "/../../reference/12340/shapes.tsv"
     );
-    let text = std::fs::read_to_string(tsv).expect("reference/3.3.5a-shapes.tsv");
+    let text = std::fs::read_to_string(tsv).expect("reference/12340/shapes.tsv");
     text.lines()
         .filter(|l| !l.starts_with('#') && !l.starts_with("name\t"))
         .filter_map(|l| {
@@ -460,9 +460,9 @@ fn kinds_fit(f: &[&str]) -> bool {
 fn every_widget_method_answers_the_reference_s_return_arity() {
     let tsv = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../reference/3.3.5a-shapes.tsv"
+        "/../../reference/12340/shapes.tsv"
     );
-    let text = std::fs::read_to_string(tsv).expect("reference/3.3.5a-shapes.tsv");
+    let text = std::fs::read_to_string(tsv).expect("reference/12340/shapes.tsv");
 
     let s = vm();
     let made = make_widgets(&s);
@@ -667,9 +667,9 @@ fn every_query_binding_answers_the_reference_s_return_kinds() {
 fn every_widget_method_answers_the_reference_s_return_kinds() {
     let tsv = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../reference/3.3.5a-shapes.tsv"
+        "/../../reference/12340/shapes.tsv"
     );
-    let text = std::fs::read_to_string(tsv).expect("reference/3.3.5a-shapes.tsv");
+    let text = std::fs::read_to_string(tsv).expect("reference/12340/shapes.tsv");
 
     let s = vm();
     s.run(KIND_HELPER).expect("kind helper");
@@ -753,9 +753,9 @@ fn every_widget_method_answers_the_reference_s_return_kinds() {
 fn nil_number_flag_rows() -> Vec<(String, bool)> {
     let tsv = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../reference/3.3.5a-shapes.tsv"
+        "/../../reference/12340/shapes.tsv"
     );
-    let text = std::fs::read_to_string(tsv).expect("reference/3.3.5a-shapes.tsv");
+    let text = std::fs::read_to_string(tsv).expect("reference/12340/shapes.tsv");
     let mut rows: Vec<(String, bool)> = text
         .lines()
         .filter(|l| !l.starts_with('#') && !l.starts_with("name\t"))
@@ -984,9 +984,9 @@ fn no_query_binding_answers_a_lua_boolean_its_row_lacks() {
 fn no_widget_method_answers_a_lua_boolean_its_row_lacks() {
     let tsv = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../reference/3.3.5a-shapes.tsv"
+        "/../../reference/12340/shapes.tsv"
     );
-    let text = std::fs::read_to_string(tsv).expect("reference/3.3.5a-shapes.tsv");
+    let text = std::fs::read_to_string(tsv).expect("reference/12340/shapes.tsv");
 
     let s = vm();
     s.run(KIND_HELPER).expect("kind helper");

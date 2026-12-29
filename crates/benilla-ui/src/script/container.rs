@@ -683,7 +683,7 @@ fn send_move(model: &mut crate::script::ModelGuard<'_>, mv: ContainerMove) {
     model.call(super::ScriptCall::Bag(super::BagRequest::Move(mv)));
 }
 
-/// Register the container verbs as bare globals, as `reference/3.3.5a-globals.tsv` lists them;
+/// Register the container verbs as bare globals, as `reference/12340/globals.tsv` lists them;
 /// `C_Container` is a later client's namespace, and an addon that finds it assumes that client.
 pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
     // ContainerIDToInventoryID(containerID) (`0x5d6f60`): `id - 1` must be 0..=10 unsigned

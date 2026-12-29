@@ -115,7 +115,7 @@ mod tests {
         b
     }
 
-    /// The width 12340's loader checks (`reference/3.3.5a-dbc.tsv`).
+    /// The width 12340's loader checks (`reference/12340/dbc.tsv`).
     #[test]
     fn the_schema_holds_the_reference_width() {
         let s = model_attach_schema();

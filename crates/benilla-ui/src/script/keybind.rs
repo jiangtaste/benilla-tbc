@@ -440,7 +440,7 @@ pub(crate) fn register_addon_bindings(lua: &Lua, addon: &str, bindings: &[Bindin
 
 /// The binding table's command run: look the command up by name; on a release run nothing unless it
 /// is `runOnUp`; else set the global `keystate` to `"down"` or `"up"`, run the body, and set
-/// `keystate` to nil, since the client's in-world `_G` has none (`reference/3.3.5a-globals.tsv`).
+/// `keystate` to nil, since the client's in-world `_G` has none (`reference/12340/globals.tsv`).
 /// `Ok(false)` when nothing ran.
 pub(crate) fn run_command(lua: &Lua, command: &str, down: bool) -> mlua::Result<bool> {
     let (name, body) = {

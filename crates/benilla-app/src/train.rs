@@ -1,6 +1,6 @@
 //! The scripted session (`WOW_TRAIN=<lua file>`): once in the world the file runs in the live UI
 //! VM with five verbs added, so a Lua timeline plays the client the way a person at the keyboard
-//! does. `scripts/pgo-train.sh auto` records the PGO profile from one, `scripts/pgo-train.lua`.
+//! does. Supply a local script only for a controlled development session.
 //!
 //! | verb | does |
 //! |---|---|

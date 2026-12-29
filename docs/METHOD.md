@@ -1,7 +1,44 @@
-# 测试说明
+# 2.4.3 测试清单
 
-本项目面向 Apple 芯片 Mac 上的 2.4.3（8606）。请按 [README](../README.md) 配置本机数据，并在专用测试环境中进行登录验证。
+[项目首页](../README.md) · [开发指南](CONTRIBUTING.md) · **简体中文** · [English](METHOD.en.md)
 
-- 使用测试账号。自动登录可能创建角色，重复登录同一账号可能中断原有会话。
-- 记录数据语言、复现步骤和实际结果。静态检查无法代替登录、移动或界面验证。
-- [参考表](../reference)和[差异表](DEVIATIONS.md)供共用引擎的回归测试读取。表中的版本号对应原始数据，判断 TBC 行为时应以 8606 的验证结果为准。
+## 离线检查
+
+检查 8606 档案顺序、混合版本目录和数据表定义。协议测试通过本机回环连接模拟登录和进入世界，无需安装游戏或启动测试服。
+
+```sh
+cargo test --locked -p benilla-formats --lib tbc
+cargo test --locked -p benilla-formats --test dbc_coverage
+cargo test --locked -p benilla-protocol --lib tbc
+```
+
+## 简体中文数据测试
+
+使用仅安装 `zhCN` 的 8606 数据目录。以下命令会清除子 shell 中的旧测试路径覆盖，确认档案可读取后，再运行资源测试和默认跳过的本机数据用例。无需连接服务器。
+
+```sh
+(
+  set -e
+  unset BENILLA_TBC_DATA
+  export BENILLA_TBC_LOCAL_DATA="/path/to/TBC/Data"
+  export BENILLA_TBC_LOCALE=zhCN
+  cargo run --locked -p benilla-formats --example which_archive
+  cargo test --locked -p benilla-formats --test tbc_assets
+  cargo test --locked -p benilla-formats --lib tbc -- --include-ignored
+)
+```
+
+确认首行显示 `2.4.3 (8606) zhCN`。资源测试覆盖地图、模型、物品图标、技能、液体类型、宠物忠诚度和声音目录。未提供数据时，部分测试会提前返回，因此请保留档案检查步骤。
+
+## 本机联调
+
+在[本机测试服](README.md)使用专用账号。重复登录可能中断该账号的原有会话。
+
+| 操作 | 通过标准 |
+| --- | --- |
+| 从登录界面进入角色列表 | 服务器可选，列表正常显示，界面语言符合安装数据 |
+| 用测试角色进入世界 | 地形和模型可见，移动后位置更新 |
+| 打开地图、背包和技能窗口 | 所在区域、物品图标和技能文字可见，关闭窗口后仍可操作 |
+| 退出角色并重新进入 | 返回角色列表，无异常断开或崩溃 |
+
+自动登录可能创建角色。隔离测试工具 `scripts/qa-macos.py play` 要求 `BENILLA_TBC_AUTH_PORT=23724`，并将两种登录方式都指向 `127.0.0.1:23724`。正常登录请使用首页命令。记录实际执行的步骤，未运行的项目标为未验证。

@@ -139,12 +139,12 @@ fn defined_at(log: &[String], name: &str) -> usize {
         .unwrap_or_else(|| panic!("{name} was never defined in the load"))
 }
 
-/// The stock FrameXML's own globals, from the captured 3.3.5a `_G` (`reference/3.3.5a-globals.tsv`):
+/// The stock FrameXML's own globals, from the captured 3.3.5a `_G` (`reference/12340/globals.tsv`):
 /// the `framexml` rows a FrameXML file defines at load, LoadOnDemand ones aside.
 fn stock_framexml_globals() -> std::collections::HashSet<String> {
     let tsv = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../reference/3.3.5a-globals.tsv"
+        "/../../reference/12340/globals.tsv"
     ));
     tsv.lines()
         .filter(|l| !l.starts_with('#'))

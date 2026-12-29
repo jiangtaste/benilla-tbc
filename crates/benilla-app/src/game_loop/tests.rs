@@ -734,7 +734,7 @@ fn a_reload_ends_the_ui_idles_call() {
     assert_eq!(app.world().resource::<Calls>().log[len..], ["reload"]);
 }
 
-/// The frame map `scripts/genmap.sh` puts in `docs/MAP.md`: every slot with its systems in run
+/// The frame map `scripts/genmap.sh` puts in `target/engine-map.md`: every slot with its systems in run
 /// order, the idle handlers' work, and the list's order after a fresh login and a `/reload`.
 /// Written when `BENILLA_FRAME_MAP` names a file.
 #[test]

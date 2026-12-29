@@ -2,11 +2,9 @@
 //! (`HandleItemQuerySingleOpcode`) must decode whole into the shared `ItemInfo`, and never through
 //! the 1.12.1 reader.
 
-mod common;
-
+use crate::common::hx;
 use benilla_protocol::messages::{self, opcode, ItemDamage, ItemInfo, ItemSpellEntry};
 use benilla_protocol::ServerPacket;
-use common::hx;
 
 /// Entry 147, "Rugged Trapper's Pants", a Dwarf Hunter's starting legs: 443 bytes, no stats.
 const PANTS: &str = concat!(

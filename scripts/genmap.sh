@@ -1,11 +1,9 @@
 #!/usr/bin/env bash
-# Generate docs/MAP.md, the map of what is built, from what is on disk.
-#
-# Regenerated and committed at every land; run it by hand only to look, never edit the output. No
-# timestamps, so an identical tree gives an identical map. No `pipefail`/`-e`: a grep that finds
-# nothing (a single-file lib, a crate with no bins) must not abort the generator.
+# Generate a local engine map in target/engine-map.md. The frame section runs a Rust test.
+# Keep going when grep finds no modules or binaries in a crate.
 set -u
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/.." || exit 1
+mkdir -p target || exit 1
 # One byte order for globs, `sort` and `awk` on every host, so the same tree gives the same map.
 export LC_ALL=C
 
@@ -56,11 +54,9 @@ plugins() {
 }
 
 {
-  echo "# benilla — generated map"
+  echo "# Benilla TBC engine map"
   echo
-  echo "> **GENERATED** by \`scripts/genmap.sh\` from the code — do not edit by hand; rerun the script"
-  echo "> when what's built changes. *What-is* only: the *what-changed* is in git. No timestamp —"
-  echo "> identical code yields an identical map."
+  echo "> Run \`scripts/genmap.sh\` to refresh this local index."
   echo
 
   echo "## Crates"
@@ -99,11 +95,9 @@ plugins() {
   echo
 
   # The frame, read off the built schedule: the game's own test prints it, so this needs a build.
-  echo "## Frame — \`Update\` in 12340's loop order (\`crates/benilla-app/src/game_loop.rs\`)"
+  echo "## Frame update order (\`crates/benilla-app/src/game_loop.rs\`)"
   echo
-  echo "> Every slot of one pass of 12340's main loop with its systems in run order, the idle"
-  echo "> handlers' work and their list's order. Printed from the built schedule by"
-  echo "> \`game_loop::tests::frame_map\`."
+  echo "> \`game_loop::tests::frame_map\` lists the systems and idle handlers in execution order."
   echo
   frame_map=$(mktemp)
   if BENILLA_FRAME_MAP="$frame_map" WOW_DATA= cargo test -q -p benilla-app --lib       game_loop::tests::frame_map -- --exact >/dev/null 2>&1 && [ -s "$frame_map" ]; then
@@ -160,7 +154,11 @@ plugins() {
     crate=$(echo "$d" | sed -E 's@crates/([^/]+)/.*@\1@')
     ex=$(for e in "$d"/*.rs "$d"/*/main.rs; do
       [ -f "$e" ] || continue
-      case "$e" in */main.rs) basename "$(dirname "$e")" ;; *) basename "$e" .rs ;; esac
+      if [[ "$e" == */main.rs ]]; then
+        basename "$(dirname "$e")"
+      else
+        basename "$e" .rs
+      fi
     done | sort | awk '{ printf "%s%s", (NR > 1 ? ", " : ""), $0 }')
     [ -n "$ex" ] && echo "- **$crate**: $ex"
   done
@@ -176,18 +174,13 @@ plugins() {
   done
   echo
 
-  echo "## Instruments — \`\$WOW_*\` switches (env-var read sites)"
+  echo "## Environment variables"
   echo
-  echo "> The headless/dev instrument fleet, discovered from the code: every \`WOW_*\` env var"
-  echo "> some \`.rs\` reads, and where it's read — the doc comment at the read site is the"
-  # Name no dev keys here: they are listed once, in the debug panel's footer.
-  echo "> semantics. (The in-window surfaces — the Ctrl+Shift dev-chord overlays — are plugins"
-  echo "> above; this indexes the switches that don't announce themselves.)"
+  echo "> Rust source files referencing \`BENILLA_TBC_*\` and \`WOW_*\` variables."
   echo
-  # Match any quoted "WOW_*" literal: reads also go through helpers (`knob("WOW_FX_AGE", …)`), and
-  # doc comments write the unquoted form. A literal ending in `_` is a prefix match, not a switch.
+  # Match quoted names, including those passed through helpers. Skip bare prefixes.
   # The probe registry `capture/probe_env.rs` is a table, not a read site, so it is left out.
-  grep -rHoE '"WOW_[A-Z0-9_]*[A-Z0-9]"' crates --include='*.rs' 2>/dev/null \
+  grep -rHoE --include='*.rs' '"(BENILLA_TBC|WOW)_[A-Z0-9_]*[A-Z0-9]"' crates 2>/dev/null \
     | grep -v '^crates/benilla-app/src/capture/probe_env\.rs:' \
     | sed -E 's@^crates/@@; s/:"/\t/; s/"$//' \
     | awk -F'\t' '{print $2 "\t" $1}' | sort -u \
@@ -216,6 +209,6 @@ plugins() {
   done
   echo
 
-} > docs/MAP.md
+} > target/engine-map.md || exit 1
 
-echo "genmap: wrote docs/MAP.md"
+echo "genmap: wrote target/engine-map.md"
