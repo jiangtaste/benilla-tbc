@@ -1,0 +1,1273 @@
+//! V-key nameplates, the client's nameplate frames: health-bar plates drawn as a 2-D overlay that
+//! replaces a unit's overhead name. This file owns the world side (gate, anchor, projection, seat,
+//! basis); the widgets live in [`benilla_ui::script::nameplate`].
+//!
+//! - Step: the world render (`0x4f8ea0`), inside the paint. It walks the visible objects
+//!   (`0x4f90af`) and each unit gates its plate there (`0x4f6a77` -> `0x72b350`): the gate
+//!   (`0x72b36d`), then the bind and show (`0x72b37d` -> `0x7256c0`) or the release (`0x72b38c` ->
+//!   `0x725840`); the seats follow (`0x4f90dd` -> `0x725890`), ahead of the UI's draw.
+//! - Toggles: the per-character CVars `nameplateShowEnemies` and `nameplateShowFriends`, both
+//!   `"0"` at registration, which the nameplate show test (`0x72b060`) reads per category.
+//! - Gate: `0x72b060`, [`plate_shown`] for the unit's own legs, then 41 yd from the
+//!   camera's unit outside arenas; no occlusion; a unit not projected into view loses its plate.
+//! - Seat: `nameplateAllowOverlap` "1" hangs each plate on its point (`[0xbd09d8]`, read at `0x7258c1`); "0" solves it
+//!   off the plates already placed.
+//! - Anchor: the overhead head point plus 2/3 yd, projected every frame, the plate's top centre on
+//!   it, sized in gx units of the screen diagonal, outside uiScale. Deviation: the basis is damped
+//!   past [`PLATE_DIAG_KNEE`], because the reference's unbounded growth draws plates too large and
+//!   soft at high resolutions.
+//! - Highlight: the mouseover or the target lights the plate. Deviation: the bar fill brightens by
+//!   `LIT_BOOST` in place of the reference's ADD `Nameplate-Glow` rim, which reads as hard edge
+//!   lines under benilla's linear blending. Hovering a plate makes its unit the mouseover and turns
+//!   the name yellow; a click on it selects.
+//! - With a target, every other plate dims ([`DIM_ALPHA`]).
+
+use bevy::ecs::entity::EntityHashSet;
+use bevy::ecs::system::SystemParam;
+use bevy::prelude::*;
+
+use benilla_protocol::EntityKind;
+use benilla_ui::script::{unit_is_grey, PlateGeometry, PlateState, PlateVisit};
+
+use crate::entities::{overhead_anchor, BoneAttach, OverheadFallback};
+use crate::names::NameCache;
+use crate::net::{Guid, NetCommands, NetEntity, ObjectStore, Reputations, SelfPlayer};
+use crate::target::{ring_reaction, Factions, Hovered, Selection};
+use benilla_world::view::WorldCamera;
+
+/// The plate border, sharp-resampled so its 128x32 art stays crisp when magnified.
+pub(crate) mod border;
+/// The plate cast bar's state.
+mod cast_bar;
+
+pub(crate) use cast_bar::CastSource;
+use cast_bar::PlateCastBar;
+
+/// The plate CVars as the gate reads them: `nameplateShowEnemies`/`Friends` (`[0xbd09b8]`,
+/// `[0xbd09c8]`), which the V keys' stock bodies write (`Bindings.xml:544-573`), the six owned-unit
+/// categories (`[0xbd09bc]`-`[0xbd09d4]`) and `nameplateAllowOverlap`, all the Names panel's.
+/// `class_colours` is `ShowClassColorInNameplate` (`[0xbd0a20]`), the Combat panel's row.
+#[derive(Resource, Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct VPlateMode {
+    pub(crate) enemies: bool,
+    pub(crate) friends: bool,
+    pub(crate) class_colours: bool,
+    /// Pets, guardians and totems, `[enemy, friendly]`.
+    pub(crate) pets: [bool; 2],
+    pub(crate) guardians: [bool; 2],
+    pub(crate) totems: [bool; 2],
+    pub(crate) allow_overlap: bool,
+    /// `showVKeyCastbar` (`[0xbd0934]`), the Combat panel's row: the target plate's cast bar.
+    pub(crate) cast_bar: bool,
+}
+
+impl Default for VPlateMode {
+    /// The registered defaults.
+    fn default() -> Self {
+        Self {
+            enemies: false,
+            friends: false,
+            class_colours: false,
+            pets: [true; 2],
+            guardians: [true; 2],
+            totems: [true; 2],
+            allow_overlap: true,
+            cast_bar: true,
+        }
+    }
+}
+
+/// What the plate gate (`0x72b060`) reads off one unit before its range and screen legs.
+#[derive(Clone, Copy, Default, Debug)]
+pub(crate) struct PlateSubject {
+    pub(crate) is_player: bool,
+    /// The player can cooperate with it (`0x729b30`).
+    pub(crate) cooperates: bool,
+    /// The player can attack it (`0x729740`).
+    pub(crate) attackable: bool,
+    /// `UNIT_FIELD_BYTES_1` byte 2 bit `0x2`.
+    pub(crate) stealthed: bool,
+    /// The creature template's type flags carry `0x100000` (`0x72b137`).
+    pub(crate) no_plate_type: bool,
+    pub(crate) creature_type: u32,
+    /// `UNIT_DYNAMIC_FLAGS` `0x20`.
+    pub(crate) reads_dead: bool,
+    /// A party or raid member, or one's pet (`0x512a30`).
+    pub(crate) member_or_pet: bool,
+    /// The owner, `CHARMEDBY` else `CREATEDBY`, is a player in view.
+    pub(crate) player_owned: bool,
+    /// `CREATEDBY` set, `SUMMONEDBY` clear and flags bit `0x200` (`0x72b1fa`).
+    pub(crate) created_marker: bool,
+    /// The creator read (`0x71b600`) answers.
+    pub(crate) guardian: bool,
+}
+
+/// The plate gate's unit legs, in its order, for a living, selectable unit that is not the
+/// camera's own.
+pub(crate) fn plate_shown(mode: &VPlateMode, s: &PlateSubject) -> bool {
+    // A player is friendly when it can cooperate, anything else when it cannot be attacked
+    // (`0x72b105`).
+    let friendly = if s.is_player {
+        // The faction mask still matches a same-faction duel opponent.
+        // Use the live attack result until the duel ends.
+        s.cooperates && !s.attackable
+    } else {
+        !s.attackable
+    };
+    if !friendly && s.stealthed || s.no_plate_type {
+        return false;
+    }
+    if !(if friendly { mode.friends } else { mode.enemies }) {
+        return false;
+    }
+    // Critters (8) and non-combat pets (12).
+    if matches!(s.creature_type, 8 | 12) {
+        return false;
+    }
+    if s.reads_dead && !s.member_or_pet {
+        return false;
+    }
+    let side = usize::from(friendly);
+    if s.player_owned {
+        if s.created_marker {
+            return false;
+        }
+        let shown = if s.creature_type == 11 {
+            mode.totems[side]
+        } else if s.guardian {
+            mode.guardians[side]
+        } else {
+            mode.pets[side]
+        };
+        if !shown {
+            return false;
+        }
+    }
+    // A player neither friendly nor attackable has no plate (`0x72b290`).
+    !(s.is_player && !friendly && !s.attackable)
+}
+
+/// The units carrying a live plate this frame; the overhead-name driver draws no name for them
+/// (the reference's ShouldShowName).
+#[derive(Resource, Default)]
+pub(crate) struct VPlates(pub(crate) EntityHashSet);
+
+/// The unit whose plate the pointer is inside, from last frame's layout: the plate's OnEnter
+/// publishing the mouseover, since the world pick stands down over UI.
+#[derive(Resource, Default)]
+pub(crate) struct PlateHover(pub(crate) Option<Entity>);
+
+/// The plate frame in gx units; child offsets.
+const PLATE_W: f32 = 0.1;
+const PLATE_H: f32 = 0.025;
+/// The health bar: BOTTOMLEFT at the plate's BOTTOMLEFT plus the offset.
+const BAR_OFF_X: f32 = 0.0031;
+const BAR_OFF_Y: f32 = 0.003125;
+const BAR_W: f32 = 0.0804;
+const BAR_H: f32 = 0.007025;
+/// The name's BOTTOM sits at the plate CENTER; the level's CENTER at plate BOTTOMRIGHT plus
+/// (-0.0092, +0.0071); the skull overlays the level. Deviation: `LEVEL_H` is 0.0086, one em under
+/// the reference's 0.009, because the level number read too large.
+const NAME_H: f32 = 0.01;
+const LEVEL_H: f32 = 0.0086;
+const LEVEL_OFF_X: f32 = 0.0092;
+const LEVEL_OFF_Y: f32 = 0.0071;
+const SKULL_SIZE: f32 = 0.01;
+/// The cast bar's inset from its border's BOTTOMRIGHT (`[0xaa3528]`) and the cast icon's side.
+const CAST_OFF: f32 = 0.003125;
+const CAST_ICON_SIZE: f32 = 0.01;
+/// The raid-target icon: its RIGHT on the border's LEFT, hanging off the plate's left edge.
+const RAID_ICON_SIZE: f32 = 0.02;
+/// The plate's lift above the unit's head, in yards.
+const PLATE_LIFT: f32 = 2.0 / 3.0;
+/// 41 yd from the camera's unit (`[0xadaa7c]` = 1681, `0x72b331`).
+const MAX_DIST_SQ: f32 = 1681.0;
+/// `Map.dbc`'s arena instance type, where the range leg is skipped (`0x72b2ef`).
+const INSTANCE_TYPE_ARENA: u32 = 4;
+/// Deviation: the reference dims non-target plates to `0x7F`; raised because that fades them too
+/// far to read.
+const DIM_ALPHA: f32 = 178.0 / 255.0;
+
+/// The bar-fill palette, the dwords/`e8`/`c8`/`dc`, in sRGB.
+const PLATE_HOSTILE: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
+const PLATE_NEUTRAL: [f32; 4] = [1.0, 1.0, 0.0, 1.0];
+const PLATE_FRIENDLY: [f32; 4] = [0.0, 1.0, 0.0, 1.0];
+const PLATE_PLAYER: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
+
+/// The class bar colours, the client's table at `0xb2da20`, by `UNIT_FIELD_BYTES_0` byte 1.
+const PLATE_CLASS: [[u8; 3]; 12] = [
+    [0x00, 0x00, 0x00],
+    [0xc6, 0x9b, 0x6d],
+    [0xf4, 0x8c, 0xba],
+    [0xaa, 0xd3, 0x72],
+    [0xff, 0xf4, 0x68],
+    [0xff, 0xff, 0xff],
+    [0xc4, 0x1e, 0x3a],
+    [0x00, 0x70, 0xdd],
+    [0x68, 0xcc, 0xef],
+    [0x93, 0x82, 0xc9],
+    [0x00, 0x00, 0x00],
+    [0xff, 0x7c, 0x0a],
+];
+
+/// The plate colour's test order (`0x98ee30`): a hostile player in its class colour while
+/// `ShowClassColorInNameplate` is on, then reaction 1 or less red, else a player blue, else 4 or
+/// more green, else (2 and 3) yellow.
+fn plate_tint(rank: u8, is_player: bool, class: Option<u8>) -> [f32; 4] {
+    if let Some(&[r, g, b]) = class
+        .filter(|_| rank <= 1 && is_player)
+        .and_then(|c| PLATE_CLASS.get(usize::from(c)))
+    {
+        let c = |v: u8| f32::from(v) / 255.0;
+        [c(r), c(g), c(b), 1.0]
+    } else if rank <= 1 {
+        PLATE_HOSTILE
+    } else if is_player {
+        PLATE_PLAYER
+    } else if rank >= 4 {
+        PLATE_FRIENDLY
+    } else {
+        PLATE_NEUTRAL
+    }
+}
+
+/// The level con palette, the con colour's dwords, not FrameXML's `QuestDifficultyColor`.
+const CON_RED: [f32; 4] = [1.0, 25.0 / 255.0, 25.0 / 255.0, 1.0];
+const CON_ORANGE: [f32; 4] = [1.0, 127.0 / 255.0, 63.0 / 255.0, 1.0];
+const CON_YELLOW: [f32; 4] = [1.0, 1.0, 0.0, 1.0];
+const CON_GREEN: [f32; 4] = [63.0 / 255.0, 178.0 / 255.0, 63.0 / 255.0, 1.0];
+const CON_GRAY: [f32; 4] = [127.0 / 255.0, 127.0 / 255.0, 127.0 / 255.0, 1.0];
+
+/// The con colour: +5 or more red, +3/+4 orange, -2..+2 yellow, then green until the shared grey
+/// test ([`unit_is_grey`]) says gray.
+fn con_color(pl_level: u32, unit_level: u32) -> [f32; 4] {
+    let diff = i64::from(unit_level) - i64::from(pl_level);
+    if diff >= 5 {
+        CON_RED
+    } else if diff >= 3 {
+        CON_ORANGE
+    } else if diff >= -2 {
+        CON_YELLOW
+    } else if !unit_is_grey(pl_level, unit_level) {
+        CON_GREEN
+    } else {
+        CON_GRAY
+    }
+}
+
+/// Snap a logical-pixel coordinate onto the device pixel grid, so the sharp-resampled border
+/// blits 1:1 at any scale factor. Deviation: the reference draws at fractional device
+/// coordinates; the snap keeps the magnified border crisp. Shared with the chat bubble.
+pub(crate) fn device_snap(v: f32, scale: f32) -> f32 {
+    (v * scale).round() / scale
+}
+
+/// Deviation: the reference's plates grow with the diagonal without limit, which reads too big and
+/// soft; past this diagonal, where the frame is the border art's native 128x32 px, the basis grows
+/// at [`PLATE_GROWTH_DAMP`] of that rate.
+const PLATE_DIAG_KNEE: f32 = 1280.0;
+/// 0 pins the native size, 1 is the reference's rate.
+const PLATE_GROWTH_DAMP: f32 = 0.5;
+
+/// One gx unit in pixels: the screen diagonal, never uiScale, damped past [`PLATE_DIAG_KNEE`].
+/// Shared with the chat bubble so its text holds the plate's em.
+pub(crate) fn plate_basis(viewport: Vec2) -> f32 {
+    let d = viewport.x.hypot(viewport.y);
+    if d <= PLATE_DIAG_KNEE {
+        d
+    } else {
+        PLATE_DIAG_KNEE + (d - PLATE_DIAG_KNEE) * PLATE_GROWTH_DAMP
+    }
+}
+
+/// gx units to pixels for frame geometry; text takes [`text_px`].
+pub(crate) fn gx_px(v: f32, basis: f32) -> f32 {
+    (v * basis).round()
+}
+
+/// A plate FontString height to its em, `min(32, round(h * basis))`: the reference's net `h` times
+/// the diagonal, capped at the 32 px atlas cell, and re-rasterize on every resize.
+pub(crate) fn text_px(h: f32, basis: f32) -> f32 {
+    (h * basis).round().min(32.0)
+}
+
+/// Re-read the two CVars whenever the registry moved; read rather than observed, so the silent
+/// per-character drop at logout (`0x767350`) turns them off too.
+pub(crate) fn read_plate_cvars(
+    cvars: Option<Res<crate::cvars::Cvars>>,
+    mut mode: ResMut<VPlateMode>,
+) {
+    let Some(cvars) = cvars.filter(DetectChanges::is_changed) else {
+        return;
+    };
+    let on = |name: &str| cvars.flag(name).unwrap_or(false);
+    let now = VPlateMode {
+        enemies: on("nameplateShowEnemies"),
+        friends: on("nameplateShowFriends"),
+        class_colours: on("ShowClassColorInNameplate"),
+        pets: [
+            on("nameplateShowEnemyPets"),
+            on("nameplateShowFriendlyPets"),
+        ],
+        guardians: [
+            on("nameplateShowEnemyGuardians"),
+            on("nameplateShowFriendlyGuardians"),
+        ],
+        totems: [
+            on("nameplateShowEnemyTotems"),
+            on("nameplateShowFriendlyTotems"),
+        ],
+        allow_overlap: on("nameplateAllowOverlap"),
+        cast_bar: on("showVKeyCastbar"),
+    };
+    if *mode != now {
+        info!(
+            "nameplates: enemy {}, friendly {}",
+            if now.enemies { "ON" } else { "OFF" },
+            if now.friends { "ON" } else { "OFF" }
+        );
+        *mode = now;
+    }
+}
+
+/// The world and reaction inputs of the plate gate, bundled under the 16-param ceiling.
+#[derive(SystemParam)]
+#[allow(clippy::type_complexity)] // one bundled system param
+pub(crate) struct PlateWorld<'w, 's> {
+    units: Query<
+        'w,
+        's,
+        (
+            Entity,
+            &'static NetEntity,
+            &'static Guid,
+            &'static Transform,
+            Option<&'static ObjectStore>,
+        ),
+        Without<SelfPlayer>,
+    >,
+    self_q: Query<
+        'w,
+        's,
+        (
+            &'static Guid,
+            &'static Transform,
+            Option<&'static ObjectStore>,
+        ),
+        With<SelfPlayer>,
+    >,
+    factions: Option<Res<'w, Factions>>,
+    reputations: Res<'w, Reputations>,
+    selection: Res<'w, Selection>,
+    // With `selection`, the highlight's pair: the watcher's globals.
+    hovered: Res<'w, Hovered>,
+    camera: Query<'w, 's, (&'static Camera, &'static Transform), With<WorldCamera>>,
+    window: Query<'w, 's, &'static Window, With<bevy::window::PrimaryWindow>>,
+    // An owner guid to its unit, for the owned-unit categories.
+    index: Res<'w, crate::net::GuidIndex>,
+    // The current map's instance type, for the arena range skip.
+    maps: Option<Res<'w, benilla_assets::MapCatalogRes>>,
+    map: Option<Res<'w, benilla_world::world_map::CurrentMap>>,
+}
+
+/// The plate cast bar's inputs: the units' casts, the spell rows, and each plate's bar with the
+/// `GetTime` stamp of the last frame, keyed as the plates are.
+#[derive(SystemParam)]
+pub(crate) struct PlateCasts<'w, 's> {
+    units: Option<Res<'w, crate::ui_cast::UnitCasts>>,
+    schools: Option<Res<'w, crate::ui_cast::InterruptSchools>>,
+    spells: Option<Res<'w, crate::ui_action::Spells>>,
+    bars: Local<'s, (std::collections::HashMap<u64, PlateCastBar>, Option<f64>)>,
+}
+
+/// The plate driver's inputs, read up front and dropped before the sync runs the plates' handlers.
+#[derive(SystemParam)]
+#[allow(clippy::type_complexity)] // one bundled system param
+pub(crate) struct PlateDrive<'w, 's> {
+    mode: Res<'w, VPlateMode>,
+    plates: ResMut<'w, VPlates>,
+    plate_hover: ResMut<'w, PlateHover>,
+    world: PlateWorld<'w, 's>,
+    names: Res<'w, NameCache>,
+    net_commands: Res<'w, NetCommands>,
+    anchor_q: (
+        Query<'w, 's, &'static BoneAttach>,
+        Query<'w, 's, &'static benilla_world::rig_anim::RigPose>,
+        Query<'w, 's, &'static OverheadFallback>,
+        Query<'w, 's, &'static GlobalTransform>,
+        Query<'w, 's, (), With<crate::entities::mount::MountChild>>,
+    ),
+    // Claim bucket 0, the plates', rebuilt every frame; combat text owns bucket 1.
+    bucket: Local<'s, crate::smart_rect::SmartBucket>,
+    group: Res<'w, crate::ui_party::GroupState>,
+    casts: PlateCasts<'w, 's>,
+}
+
+/// What the gate leaves the widget layer to do.
+enum PlateStep {
+    /// No VM: nothing.
+    Nothing,
+    /// No plate may show: each unit of the walk releases its plate.
+    Retire,
+    /// The frame's plates, laid out under this geometry.
+    Sync(PlateGeometry),
+}
+
+/// Every frame, at the world render's plate step (`0x4f90af`, `0x4f90dd`): gate the units and solve
+/// each plate's seat with the inputs read up front ([`gate_plates`]), then, with no borrow left,
+/// lend the `World` around the widget layer's walk, so a plate's `OnShow`, `OnHide` and its bar's
+/// `OnValueChanged` run at the write that shows, hides or moves it (`0x7256f9`, `0x725870`), one
+/// unit before the next.
+pub(crate) fn drive_vplates(
+    world: &mut World,
+    state: &mut bevy::ecs::system::SystemState<PlateDrive>,
+    mut mouse_told: Local<crate::ui_script::VmMemo<Option<bool>>>,
+    // The frame's plates in seat order and the walk's units in its own, the buffers kept across
+    // frames.
+    (mut states, mut walk): (Local<Vec<PlateState>>, Local<Vec<PlateVisit>>),
+) {
+    // `None` in a run with no UI VM.
+    let mut script = world
+        .get_non_send_resource::<benilla_ui::script::UiScript>()
+        .map(benilla_ui::script::UiScript::share);
+    let looking = world
+        .get_resource::<crate::player::CameraControl>()
+        .is_some_and(crate::player::CameraControl::is_looking);
+    // The pending ground-target cast, for the plate's hit-test veto.
+    let ground_cast = world
+        .get_resource::<crate::spell::SpellTargeting>()
+        .is_some_and(|t| t.wants(crate::spell::targeting::TargetingWants::Location));
+    states.clear();
+    walk.clear();
+    let step = gate_plates(
+        state.get_mut(world),
+        script.as_mut(),
+        (looking, ground_cast),
+        &mut mouse_told,
+        (&mut states, &mut walk),
+    );
+    let Some(script) = script.as_mut() else {
+        return;
+    };
+    match step {
+        PlateStep::Nothing => {}
+        // Every frame with plates off comes here: an already-retired pool has no plate to hide.
+        PlateStep::Retire => {
+            if script.nameplates_live() {
+                crate::ui_script::safe_world::lend_to(world, script, |s| {
+                    s.retire_nameplates(&walk);
+                });
+            }
+        }
+        PlateStep::Sync(geometry) => {
+            crate::ui_script::safe_world::lend_to(world, script, |s| {
+                s.sync_nameplates(geometry, &walk, &states);
+            });
+        }
+    }
+}
+
+/// The walk with every gate refusing (`0x72b38c`): each unit that can hold a plate, in the walk's
+/// order; none while no plate is live, when there is nothing to release.
+fn refuse_all(
+    world: &PlateWorld,
+    script: Option<&benilla_ui::script::UiScript>,
+    walk: &mut Vec<PlateVisit>,
+) -> PlateStep {
+    if script.is_some_and(benilla_ui::script::UiScript::nameplates_live) {
+        walk.extend(
+            world
+                .units
+                .iter()
+                .filter(|unit| matches!(unit.1.kind, EntityKind::Unit | EntityKind::Player))
+                .map(|unit| PlateVisit {
+                    key: unit.2 .0,
+                    state: None,
+                }),
+        );
+    }
+    PlateStep::Retire
+}
+
+/// [`drive_vplates`]'s read: the gate over every unit into `walk`, in the walk's order, and each
+/// shown plate's seat and state into `states`, in seat order. It writes the VM's plate flags and
+/// runs no Lua.
+fn gate_plates(
+    p: PlateDrive,
+    script: Option<&mut benilla_ui::script::UiScript>,
+    (looking, ground_cast): (bool, bool),
+    mouse_told: &mut crate::ui_script::VmMemo<Option<bool>>,
+    (states, walk): (&mut Vec<PlateState>, &mut Vec<PlateVisit>),
+) -> PlateStep {
+    let PlateDrive {
+        mode,
+        mut plates,
+        mut plate_hover,
+        world,
+        names,
+        net_commands,
+        anchor_q,
+        mut bucket,
+        group,
+        mut casts,
+    } = p;
+    plates.0.clear();
+    plate_hover.0 = None;
+    bucket.clear();
+    // Every early return retires the plates first, or the widgets stay on screen; the reference
+    // hides each live plate and returns it to the pool.
+    if !mode.enemies && !mode.friends {
+        casts.bars.0.clear();
+        return refuse_all(&world, script.as_deref(), walk);
+    }
+    let (Ok((cam, cam_pose)), Ok((self_guid, self_tf, self_store))) =
+        (world.camera.single(), world.self_q.single())
+    else {
+        casts.bars.0.clear();
+        return refuse_all(&world, script.as_deref(), walk);
+    };
+    let Some(script) = script else {
+        return PlateStep::Nothing;
+    };
+    // No plate while the game UI is hidden (`[0xac80a8]`, `0x72b0a0`).
+    if !script.world_ui_visible() {
+        casts.bars.0.clear();
+        return refuse_all(&world, Some(&*script), walk);
+    }
+    let cam_tf = GlobalTransform::from(*cam_pose);
+    let Some(viewport) = cam.logical_viewport_size() else {
+        casts.bars.0.clear();
+        return refuse_all(&world, Some(&*script), walk);
+    };
+    // The cast bars step by the `GetTime` clock their casts are stamped on.
+    let now = script.now();
+    let dt = casts.bars.1.map_or(0.0, |t| (now - t).max(0.0) as f32);
+    casts.bars.1 = Some(now);
+    let basis = plate_basis(viewport);
+    let gx = |v: f32| gx_px(v, basis);
+    let window = world.window.single().ok();
+    // Plates stop taking the mouse in freelook, written on the edge per VM.
+    if *mouse_told.get(script) != Some(looking) {
+        *mouse_told.get(script) = Some(looking);
+        script.set_nameplate_mouse(!looking);
+    }
+    // While a ground-targeted spell is armed (the spell cursor's `flag & 0x60`), plates refuse the
+    // hit test (the `+0x3c` override) without clearing the mouse-enabled bit, so `IsMouseEnabled()`
+    // is unchanged.
+    script.set_nameplate_hit_test_veto(ground_cast);
+    let hovered_key = script.hovered_nameplate();
+    let my_level = self_store.and_then(|s| s.0.unit_level()).unwrap_or(1);
+    let has_target = world.selection.target.is_some();
+
+    let (pw, ph) = (gx(PLATE_W), gx(PLATE_H));
+    let scale = window.map_or(1.0, |w| w.scale_factor());
+    // Everything below is in window px, divided by this once for the widget layer's units.
+    let seam = window.map_or(1.0, |w| crate::ui_script::seam_scale(w.height()));
+
+    // Plates seat in squared-distance order from the gx point (0.4, 0.3), Y mirrored from the
+    // reference's Y-up space; each later plate is solved off those already claimed. The undamped
+    // diagonal: this is position, not size.
+    let diag = viewport.length();
+    let sort_pt = Vec2::new(0.4 * diag, viewport.y - 0.3 * diag);
+    let in_arena = world
+        .maps
+        .as_deref()
+        .zip(world.map.as_deref())
+        .and_then(|(m, id)| m.0.instance_type(id.0))
+        == Some(INSTANCE_TYPE_ARENA);
+    let mut cands = Vec::new();
+    for (entity, net, guid, tf, store) in &world.units {
+        if !matches!(net.kind, EntityKind::Unit | EntityKind::Player) {
+            continue;
+        }
+        // The unit's place in the walk (`0x4f6a77`); a gate below that refuses it leaves it with no
+        // state, and the walk releases its plate (`0x72b38c`). The order is the query's (#1769).
+        let visit = walk.len();
+        walk.push(PlateVisit {
+            key: guid.0,
+            state: None,
+        });
+        // `NOT_SELECTABLE` (flags bit 25) never gets a plate, re-tested every tick. A plate hover
+        // publishes the mouseover with no selectability check (unlike the world hover), so this
+        // gate is what keeps such a unit's tooltip away.
+        if store.is_some_and(|s| s.0.unit_flags() & (1 << 25) != 0) {
+            continue;
+        }
+        // The plate gate's first test: health 0 or less (absent reads 0) has no plate. Feign death
+        // keeps health, so it passes here.
+        if store.is_none_or(|s| s.0.unit_health().unwrap_or(0) == 0) {
+            continue;
+        }
+        // The range leg, measured from the camera's unit, the player's body; skipped in arenas.
+        if !in_arena && (tf.translation - self_tf.translation).length_squared() > MAX_DIST_SQ {
+            continue;
+        }
+        // The bar colour is the unit's reaction toward us (by standing); the category is
+        // [`plate_shown`]'s, so a not-at-war neutral NPC is a friendly plate with a yellow bar.
+        let rank = ring_reaction(
+            world.factions.as_deref(),
+            &world.reputations,
+            &*group,
+            store,
+            self_store,
+        );
+        let is_player = net.kind == EntityKind::Player;
+        let fields = store.map(|s| &s.0);
+        let owner = fields.and_then(|f| f.unit_charmed_by().or_else(|| f.unit_created_by()));
+        let player_owned = owner.is_some_and(|g| {
+            g == self_guid.0
+                || world
+                    .index
+                    .0
+                    .get(&g)
+                    .and_then(|&e| world.units.get(e).ok())
+                    .is_some_and(|u| u.1.kind == EntityKind::Player)
+        });
+        let record = fields
+            .and_then(|f| f.object_entry())
+            .and_then(|e| names.creature_record(e));
+        let subject = PlateSubject {
+            is_player,
+            cooperates: crate::target::ring::can_cooperate_with_player(
+                world.factions.as_deref(),
+                store,
+                self_store,
+            ),
+            attackable: crate::target::ring::can_attack_from_player(
+                world.factions.as_deref(),
+                &world.reputations,
+                &*group,
+                store,
+                self_store,
+                is_player,
+            ),
+            stealthed: fields.is_some_and(|f| f.unit_is_stealthed()),
+            no_plate_type: !is_player && record.is_some_and(|r| r.type_flags & 0x10_0000 != 0),
+            creature_type: if is_player {
+                0
+            } else {
+                record.map_or(0, |r| r.creature_type)
+            },
+            reads_dead: fields.is_some_and(|f| f.unit_dynflag_dead()),
+            member_or_pet: group.is_member_or_pet(guid.0)
+                || self_store.and_then(|s| s.0.unit_pet_guid()) == Some(guid.0),
+            player_owned,
+            created_marker: fields.is_some_and(|f| {
+                f.unit_created_by().is_some()
+                    && f.unit_summoned_by().is_none()
+                    && f.unit_flags() & 0x200 != 0
+            }),
+            guardian: fields.is_some_and(|f| {
+                f.unit_created_by().is_some()
+                    && f.unit_charmed_by().is_none()
+                    && f.unit_summoned_by().is_none()
+            }),
+        };
+        if !plate_shown(&mode, &subject) {
+            continue;
+        }
+        // Behind the camera or outside the viewport there is no plate: the plate gate destroys it
+        // before the seat, never clamping it in from off-screen.
+        let anchor = overhead_anchor(
+            entity,
+            tf,
+            &anchor_q.0,
+            &anchor_q.1,
+            &anchor_q.2,
+            &anchor_q.3,
+            &anchor_q.4,
+        );
+        let Some(screen) =
+            crate::ui_pass::project_overlay(cam, &cam_tf, anchor + Vec3::Y * PLATE_LIFT, viewport)
+        else {
+            continue;
+        };
+        cands.push((
+            screen.distance_squared(sort_pt),
+            screen,
+            anchor,
+            rank,
+            is_player,
+            entity,
+            guid,
+            store,
+            visit,
+        ));
+    }
+    cands.sort_by(|a, b| a.0.total_cmp(&b.0));
+    for (_, screen, anchor, rank, is_player, entity, guid, store, visit) in cands {
+        plates.0.insert(entity);
+        // The seat order is the list's, sorted by that distance (`0x725722` -> `0x725530`).
+        walk[visit].state = Some(states.len() as u32);
+
+        let alpha = if !has_target || world.selection.target == Some(entity) {
+            1.0
+        } else {
+            DIM_ALPHA
+        };
+        let class = mode
+            .class_colours
+            .then(|| store.and_then(|s| s.0.unit_class()))
+            .flatten();
+        let tint = plate_tint(rank, is_player, class);
+        // `WOW_VPLATE_TRACE=1` prints each plate rect in logical px.
+        static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let trace = *TRACE.get_or_init(|| std::env::var("WOW_VPLATE_TRACE").as_deref() == Ok("1"));
+        // The seat: the plate hangs from its top centre on the projected point, is solved off the
+        // plates already claimed, then clamped half a plate inside the screen.
+        let desired = Rect::new(
+            screen.x - pw * 0.5,
+            screen.y,
+            screen.x + pw * 0.5,
+            screen.y + ph,
+        );
+        let solved = if mode.allow_overlap {
+            desired
+        } else {
+            bucket.resolve(desired, viewport)
+        };
+        // Snap the left edge, not the centre, which an odd width would put between texels; the
+        // claim takes the snapped rect, so later plates dodge what is drawn.
+        let top = device_snap(solved.min.y, scale);
+        let left = device_snap(solved.min.x, scale);
+        let plate = Rect::new(left, top, left + pw, top + ph);
+        // Trace tag `vpl`, one line per plate per frame: anchor, camera, projected point, solve
+        // and snapped rect, so plate jitter can be attributed to one of them.
+        if benilla_assets::trace::enabled_for("vpl") {
+            let (cp, cf) = (cam_pose.translation, cam_pose.forward());
+            benilla_assets::trace::line(
+                "vpl",
+                &format!(
+                    "e={} d={:.1} vp=({:.0},{:.0}) anchor=[{:.4},{:.4},{:.4}] cam=[{:.4},{:.4},{:.4}] \
+                     fwd=[{:.4},{:.4},{:.4}] scr=({:.3},{:.3}) solved=({:.3},{:.3}) plate=({:.1},{:.1})",
+                    entity.index(),
+                    (anchor - self_tf.translation).length(),
+                    viewport.x,
+                    viewport.y,
+                    anchor.x,
+                    anchor.y,
+                    anchor.z,
+                    cp.x,
+                    cp.y,
+                    cp.z,
+                    cf.x,
+                    cf.y,
+                    cf.z,
+                    screen.x,
+                    screen.y,
+                    solved.min.x,
+                    solved.min.y,
+                    plate.min.x,
+                    plate.min.y,
+                ),
+            );
+        }
+        bucket.claim(plate);
+        let hover = hovered_key == Some(guid.0);
+        // The mouseover or the target lights the bar; `hover` joins directly so the brighten does
+        // not lag the yellow name by the frame the mouseover takes to publish.
+        let lit =
+            hover || world.hovered.target == Some(entity) || world.selection.target == Some(entity);
+        if trace {
+            eprintln!(
+                "vplate-trace: viewport={viewport:?} screen=({:.2},{:.2}) plate=({:.1},{:.1})..({:.1},{:.1}) lit={lit}",
+                screen.x, screen.y, plate.min.x, plate.min.y, plate.max.x, plate.max.y
+            );
+        }
+        // ── The plate's state, handed to the widget layer ──
+        //
+        // The raid-target index is 1-based here, 0-based for the atlas cell.
+        let mark = group.raid_target_index(guid.0);
+        // Only the target's plate is fed a cast (`0x720e50`); any other plate reads the stop.
+        let source = (world.selection.target == Some(entity))
+            .then(|| {
+                let schools = casts.schools.as_deref().copied().unwrap_or_default();
+                casts.units.as_deref()?.plate_source(guid.0, schools)
+            })
+            .flatten();
+        let spells = casts.spells.as_deref();
+        let bar = casts.bars.0.entry(guid.0).or_default();
+        bar.feed(source, now * 1000.0, |id| spells?.catalog.get(id));
+        bar.tick(dt, mode.cast_bar);
+        let cast = bar.view();
+        let x_units = (plate.min.x + plate.max.x) * 0.5 / seam;
+        let y_units = (viewport.y - plate.min.y) / seam;
+        if hovered_key == Some(guid.0) {
+            plate_hover.0 = Some(entity);
+        }
+        states.push(PlateState {
+            // A plate stays bound to its unit for its life, as the reference's `[unit+0xe60]`;
+            // addons cache per plate on it.
+            key: guid.0,
+            top_centre: (x_units, y_units),
+            // Raw health, not a fraction: `healthbar:GetValue()` is `[bar+0x320]`, and addons
+            // divide it by the max.
+            health: store.and_then(|s| s.0.unit_health()).unwrap_or(0) as f32,
+            max_health: store
+                .and_then(|s| s.0.unit_max_health())
+                .unwrap_or(1)
+                .max(1) as f32,
+            bar_colour: [tint[0], tint[1], tint[2]],
+            name: names
+                .resolve_unit(guid.0, store, &net_commands)
+                .map(str::to_owned)
+                .unwrap_or_default(),
+            // The skull: rank 3 through `gated_rank` (so a charmed boss shows its level), or a
+            // hostile 10 or more levels up that is not grey (vacuous there but transcribed). A unit
+            // with no level yet shows neither.
+            level: store.and_then(|s| s.0.unit_level()),
+            skull: store.and_then(|s| s.0.unit_level()).is_some_and(|level| {
+                crate::names::gated_rank(
+                    store
+                        .and_then(|s| s.0.object_entry())
+                        .and_then(|e| names.creature_record(e)),
+                    store,
+                ) == 3
+                    || (rank <= 1 && level >= my_level + 10 && !unit_is_grey(my_level, level))
+            }),
+            level_colour: {
+                let c = store
+                    .and_then(|s| s.0.unit_level())
+                    .map_or([1.0, 1.0, 1.0, 1.0], |level| con_color(my_level, level));
+                [c[0], c[1], c[2]]
+            },
+            // 0-based for the atlas: `col = idx & 3`, `row = idx >> 2`.
+            raid_icon: (mark >= 1).then(|| mark - 1),
+            alpha,
+            lit,
+            hovered: hover,
+            cast,
+        });
+    }
+    // A plate gone takes its cast bar with it, as the reference's plate does.
+    casts
+        .bars
+        .0
+        .retain(|key, _| states.iter().any(|s| s.key == *key));
+
+    // The widget layer rewrites the static anchors only when this moves, so an addon's own
+    // re-anchoring survives between resizes.
+    PlateStep::Sync(PlateGeometry {
+        width: pw / seam,
+        height: ph / seam,
+        bar_off_x: gx(BAR_OFF_X) / seam,
+        bar_off_y: gx(BAR_OFF_Y) / seam,
+        bar_width: gx(BAR_W) / seam,
+        bar_height: gx(BAR_H) / seam,
+        level_off_x: gx(LEVEL_OFF_X) / seam,
+        level_off_y: gx(LEVEL_OFF_Y) / seam,
+        skull_size: gx(SKULL_SIZE) / seam,
+        raid_size: gx(RAID_ICON_SIZE) / seam,
+        cast_off: gx(CAST_OFF) / seam,
+        cast_icon_size: gx(CAST_ICON_SIZE) / seam,
+        name_height: text_px(NAME_H, basis) / seam,
+        level_height: text_px(LEVEL_H, basis) / seam,
+        // Deviation: a constant one-logical-pixel shadow, not the reference's 0.001 gx, which
+        // draws 2 px thick and too heavy at larger windows. Divided by the seam, which the
+        // shared text arm would otherwise scale it by.
+        shadow_offset: 1.0 / seam,
+    })
+}
+
+/// The plate driver's set; the overhead-name driver runs after it.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct VPlateSet;
+
+/// V-key nameplates: the toggles and the per-frame gate and draw.
+pub(crate) struct VPlatesPlugin;
+
+impl Plugin for VPlatesPlugin {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<VPlateMode>()
+            .init_resource::<VPlates>()
+            .init_resource::<PlateHover>()
+            .add_systems(
+                Update,
+                (
+                    // After the drain of the VM's `SetCVar`s (a binding body, the Names panel).
+                    read_plate_cvars,
+                    // The world render's plate step (`0x4f8ea0`): after the world update, so this
+                    // projects through this frame's camera, and ahead of the UI's draw
+                    // (`ui_script::extract::paint_script`), so the plates paint the same frame.
+                    drive_vplates.in_set(crate::ui_script::UiPaint),
+                )
+                    .chain()
+                    .in_set(VPlateSet),
+            );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The con colour at level 30 (grayband[6] = 7: green down to 23, gray at 22) and the low edge.
+    #[test]
+    fn con_color_matches_the_byte_table() {
+        assert_eq!(con_color(30, 35), CON_RED);
+        assert_eq!(con_color(30, 33), CON_ORANGE);
+        assert_eq!(con_color(30, 28), CON_YELLOW);
+        assert_eq!(
+            con_color(30, 23),
+            CON_GREEN,
+            "gap 7 = grayband[6], still green"
+        );
+        assert_eq!(con_color(30, 22), CON_GRAY, "gap 8 crosses the band");
+        assert_eq!(con_color(1, 1), CON_YELLOW);
+        assert_ne!(
+            con_color(5, 1),
+            CON_GRAY,
+            "grayband[1] = 4 ≥ the max gap at 5"
+        );
+        // 0xFFFF1919, 0xFFFF7F3F, 0xFF3FB23F.
+        assert_eq!(CON_RED[1], 25.0 / 255.0);
+        assert_eq!(CON_ORANGE[2], 63.0 / 255.0);
+        assert_eq!(CON_GREEN[1], 178.0 / 255.0);
+    }
+
+    #[test]
+    fn the_plate_snaps_on_the_device_grid_not_the_logical_one() {
+        // At 2x every snapped value is a whole number of physical pixels.
+        for (v, want) in [(10.0, 10.0), (10.2, 10.0), (10.3, 10.5), (10.6, 10.5)] {
+            let got = device_snap(v, 2.0);
+            assert_eq!(got, want, "{v} at 2×");
+            assert_eq!((got * 2.0).fract(), 0.0, "{got} is a whole physical pixel");
+        }
+        assert_eq!(device_snap(10.4, 1.0), 10.0);
+        assert_eq!(device_snap(10.6, 1.0), 11.0);
+        assert_eq!((device_snap(10.4, 1.5) * 1.5).fract(), 0.0);
+        assert_eq!((device_snap(10.9, 1.5) * 1.5).fract(), 0.0);
+    }
+
+    /// Name em 13 at 1152x648 as measured in the reference; at 2560x1440 the reference's 29 and
+    /// the native 13 damp to 21.
+    #[test]
+    fn plate_text_sizes_take_the_damped_diagonal_basis() {
+        let ref43 = plate_basis(Vec2::new(1024.0, 768.0));
+        let refwin = plate_basis(Vec2::new(1152.0, 648.0));
+        assert_eq!(text_px(NAME_H, ref43), 13.0);
+        assert_eq!(text_px(LEVEL_H, ref43), 11.0);
+        assert_eq!(text_px(NAME_H, refwin), 13.0);
+        assert_eq!(text_px(LEVEL_H, refwin), 11.0);
+        let big = plate_basis(Vec2::new(2560.0, 1440.0));
+        assert_eq!(text_px(NAME_H, big), 21.0, "midway between 29 and 13");
+        assert_eq!(text_px(NAME_H, 10_000.0), 32.0, "atlas-cell cap, raw law");
+    }
+
+    /// An app with the registry, the apply of the calls made where no `World` was lent, the
+    /// engine writes' flush and a bare VM, which the first update's lend seeds.
+    fn cvar_app() -> App {
+        let mut app = App::new();
+        app.add_systems(
+            Update,
+            (
+                crate::script_calls::apply_recorded_calls,
+                crate::cvars::fire_cvar_changes,
+                read_plate_cvars,
+            )
+                .chain(),
+        )
+        .init_resource::<crate::cvars::Cvars>()
+        .init_resource::<VPlateMode>()
+        .insert_non_send_resource(benilla_ui::script::UiScript::new().unwrap());
+        app.update();
+        app
+    }
+
+    fn mode(app: &App) -> (bool, bool) {
+        let m = app.world().resource::<VPlateMode>();
+        (m.enemies, m.friends)
+    }
+
+    fn cvars(app: &App) -> (Option<bool>, Option<bool>) {
+        let c = app.world().resource::<crate::cvars::Cvars>();
+        (
+            c.flag("nameplateShowEnemies"),
+            c.flag("nameplateShowFriends"),
+        )
+    }
+
+    /// Both CVars register at `"0"` (`0x51ebbe`, `0x51ec4c`), so a fresh character draws no plates;
+    /// a `SetCVar` moves its own category, and the logout's per-character drop clears both.
+    #[test]
+    fn the_two_cvars_switch_the_plate_categories() {
+        let mut app = cvar_app();
+        assert_eq!(mode(&app), (false, false), "boot: both off");
+        assert_eq!(cvars(&app), (Some(false), Some(false)), "both registered");
+        let run = |app: &mut App, lua: &str| {
+            app.world()
+                .non_send_resource::<benilla_ui::script::UiScript>()
+                .run(lua)
+                .unwrap();
+            app.update();
+        };
+        run(&mut app, "SetCVar('nameplateShowEnemies', 1)");
+        assert_eq!(mode(&app), (true, false));
+        run(
+            &mut app,
+            "SetCVar('nameplateShowFriends', '1') SetCVar('nameplateShowEnemies', 0)",
+        );
+        assert_eq!(mode(&app), (false, true), "each CVar its own category");
+        run(&mut app, "SetCVar('nameplateShowEnemies', 1)");
+        crate::cvars::drop_character_cvars(app.world_mut());
+        app.update();
+        assert_eq!(
+            mode(&app),
+            (false, false),
+            "per-character: off after logout"
+        );
+    }
+
+    /// The V, Shift-V and Ctrl-V commands run the stock 3.3.5a bodies (`Bindings.xml:544-573`): V
+    /// and Shift-V each show their own kind and hide the other, and turn their own kind off only
+    /// when it alone shows; Ctrl-V shows both when neither shows and hides both otherwise.
+    #[test]
+    fn the_v_keys_run_the_stock_bodies() {
+        benilla_formats::wow_data_or_skip!();
+        let mut app = cvar_app();
+        crate::ui_script::load_stock_bindings(
+            &mut app
+                .world_mut()
+                .non_send_resource_mut::<benilla_ui::script::UiScript>(),
+        );
+        let key = |app: &mut App, command: &str| {
+            assert!(app
+                .world()
+                .non_send_resource::<benilla_ui::script::UiScript>()
+                .execute_binding(command, true)
+                .unwrap());
+            app.update();
+            assert_eq!(
+                cvars(app),
+                (Some(mode(app).0), Some(mode(app).1)),
+                "the plates follow the CVars"
+            );
+            mode(app)
+        };
+
+        assert_eq!(key(&mut app, "NAMEPLATES"), (true, false), "V: enemies on");
+        assert_eq!(key(&mut app, "NAMEPLATES"), (false, false), "V again: off");
+        assert_eq!(
+            key(&mut app, "FRIENDNAMEPLATES"),
+            (false, true),
+            "Shift-V: friends on"
+        );
+        assert_eq!(
+            key(&mut app, "NAMEPLATES"),
+            (true, false),
+            "V with friends showing: enemies on, friends off"
+        );
+        assert_eq!(
+            key(&mut app, "ALLNAMEPLATES"),
+            (false, false),
+            "Ctrl-V with one showing: both off"
+        );
+        assert_eq!(
+            key(&mut app, "ALLNAMEPLATES"),
+            (true, true),
+            "Ctrl-V: both on"
+        );
+        assert_eq!(
+            key(&mut app, "NAMEPLATES"),
+            (true, false),
+            "V with both on turns friends off"
+        );
+        key(&mut app, "ALLNAMEPLATES");
+        key(&mut app, "ALLNAMEPLATES");
+        assert_eq!(
+            key(&mut app, "FRIENDNAMEPLATES"),
+            (false, true),
+            "Shift-V with both on turns enemies off"
+        );
+    }
+
+    #[test]
+    fn plate_tint_matches_the_byte_order() {
+        assert_eq!(plate_tint(1, false, None), PLATE_HOSTILE);
+        assert_eq!(
+            plate_tint(1, true, None),
+            PLATE_HOSTILE,
+            "hostile beats player"
+        );
+        assert_eq!(
+            plate_tint(2, false, None),
+            PLATE_NEUTRAL,
+            "unfriendly is yellow"
+        );
+        assert_eq!(plate_tint(3, false, None), PLATE_NEUTRAL);
+        assert_eq!(
+            plate_tint(3, true, None),
+            PLATE_PLAYER,
+            "player beats neutral"
+        );
+        assert_eq!(plate_tint(4, false, None), PLATE_FRIENDLY);
+        assert_eq!(
+            plate_tint(6, true, None),
+            PLATE_PLAYER,
+            "player beats friendly"
+        );
+    }
+
+    /// `ShowClassColorInNameplate` colours a hostile player's bar by class (`0x98ee7e`); a hostile
+    /// creature and a friendly player keep theirs.
+    #[test]
+    fn class_colours_paint_hostile_players_only() {
+        let mage = [0x68, 0xcc, 0xef].map(|v| v as f32 / 255.0);
+        assert_eq!(
+            plate_tint(1, true, Some(8)),
+            [mage[0], mage[1], mage[2], 1.0]
+        );
+        assert_eq!(
+            plate_tint(1, false, Some(8)),
+            PLATE_HOSTILE,
+            "a creature keeps red"
+        );
+        assert_eq!(
+            plate_tint(4, true, Some(8)),
+            PLATE_PLAYER,
+            "a friend keeps blue"
+        );
+    }
+
+    /// The Combat panel's class-colour row reaches the plate mode.
+    #[test]
+    fn the_class_colour_cvar_reaches_the_plate_mode() {
+        let mut app = cvar_app();
+        assert!(
+            !app.world().resource::<VPlateMode>().class_colours,
+            "registered \"0\""
+        );
+        app.world()
+            .non_send_resource::<benilla_ui::script::UiScript>()
+            .run("SetCVar('ShowClassColorInNameplate', '1')")
+            .unwrap();
+        app.update();
+        assert!(app.world().resource::<VPlateMode>().class_colours);
+    }
+
+    /// At 1024x768 (diagonal 1280) the frame is the border's native 128x32 px; at 1080p the
+    /// reference's 220 and the native 128 damp to 174.
+    #[test]
+    fn plate_geometry_damps_past_the_native_knee() {
+        let ref43 = plate_basis(Vec2::new(1024.0, 768.0));
+        assert_eq!(gx_px(PLATE_W, ref43), 128.0);
+        assert_eq!(gx_px(PLATE_H, ref43), 32.0);
+        assert_eq!(gx_px(BAR_W, ref43), 103.0);
+        assert_eq!(gx_px(BAR_H, ref43), 9.0);
+        assert_eq!(
+            gx_px(PLATE_W, plate_basis(Vec2::new(1920.0, 1080.0))),
+            174.0,
+            "midway between 220 and 128"
+        );
+        assert_eq!(gx_px(PLATE_W, plate_basis(Vec2::new(800.0, 600.0))), 100.0);
+    }
+
+    #[test]
+    fn a_same_faction_duel_opponent_switches_plate_sides() {
+        let enemies = VPlateMode {
+            enemies: true,
+            friends: false,
+            ..Default::default()
+        };
+        let friends = VPlateMode {
+            enemies: false,
+            friends: true,
+            ..Default::default()
+        };
+        let mut player = PlateSubject {
+            is_player: true,
+            cooperates: true,
+            attackable: true,
+            ..Default::default()
+        };
+        assert!(plate_shown(&enemies, &player));
+        assert!(!plate_shown(&friends, &player));
+        player.attackable = false;
+        assert!(!plate_shown(&enemies, &player));
+        assert!(plate_shown(&friends, &player));
+    }
+
+    /// The plate gate's unit legs: the side CVars, critters, the dead-flag party rescue,
+    /// the six owned-unit categories by side and the unattackable enemy player.
+    #[test]
+    fn plates_follow_the_side_and_owned_unit_cvars() {
+        let mode = VPlateMode {
+            enemies: true,
+            friends: true,
+            ..Default::default()
+        };
+        let mob = PlateSubject {
+            attackable: true,
+            creature_type: 7,
+            ..Default::default()
+        };
+        assert!(plate_shown(&mode, &mob));
+        let enemies_off = VPlateMode {
+            enemies: false,
+            ..mode
+        };
+        assert!(!plate_shown(&enemies_off, &mob));
+        for creature_type in [8, 12] {
+            let critter = PlateSubject {
+                creature_type,
+                ..mob
+            };
+            assert!(!plate_shown(&mode, &critter), "type {creature_type}");
+        }
+        let dead = PlateSubject {
+            reads_dead: true,
+            ..mob
+        };
+        assert!(!plate_shown(&mode, &dead));
+        assert!(plate_shown(
+            &mode,
+            &PlateSubject {
+                member_or_pet: true,
+                ..dead
+            }
+        ));
+        let owned = |creature_type, guardian, attackable| PlateSubject {
+            player_owned: true,
+            creature_type,
+            guardian,
+            attackable,
+            ..Default::default()
+        };
+        for (side, attackable) in [(0, true), (1, false)] {
+            let mut off = mode;
+            off.totems[side] = false;
+            assert!(!plate_shown(&off, &owned(11, false, attackable)));
+            assert!(plate_shown(&off, &owned(1, false, attackable)));
+            let mut off = mode;
+            off.guardians[side] = false;
+            assert!(!plate_shown(&off, &owned(1, true, attackable)));
+            assert!(plate_shown(&off, &owned(11, true, attackable)));
+            let mut off = mode;
+            off.pets[side] = false;
+            assert!(!plate_shown(&off, &owned(1, false, attackable)));
+            assert!(plate_shown(&off, &owned(1, true, attackable)));
+        }
+        assert!(!plate_shown(
+            &mode,
+            &PlateSubject {
+                created_marker: true,
+                ..owned(1, false, true)
+            }
+        ));
+        let pve_enemy = PlateSubject {
+            is_player: true,
+            ..Default::default()
+        };
+        assert!(
+            !plate_shown(&mode, &pve_enemy),
+            "neither friendly nor attackable"
+        );
+        assert!(plate_shown(
+            &mode,
+            &PlateSubject {
+                cooperates: true,
+                ..pve_enemy
+            }
+        ));
+    }
+}

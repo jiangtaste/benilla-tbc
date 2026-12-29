@@ -1,0 +1,1441 @@
+//! Server-authored movement edges applied to our mover, the inbound mirror of
+//! [`super::movement_net`]. [`apply_server_moves`], called by [`super::control`] before input,
+//! takes control changes, worldports, near teleports, the granted modes (root, water walk, feather
+//! fall, hover, into [`super::state::MoveModes`]), knockbacks, the take-control edge, pre-control
+//! speed acks and the bare self-addressed move ([`apply_self_move`]): a `MSG_MOVE_*` naming our
+//! own guid, which owes no ack and which the reference applies.
+
+use benilla_protocol::MoveMode;
+use bevy::prelude::*;
+
+use benilla_assets::coords::{bevy_to_wow, wow_to_bevy};
+
+use crate::creature_anim::{move_flags, wrap_pi};
+use crate::net::{
+    ClientCommand, ClientControlMessage, Embodied, Guid, KnockBackMessage, MoveModeMessage,
+    NetCommands, SelfCreateMover, SelfMoveMessage, SpeedChangeMessage, TeleportMessage,
+    WorldportMessage,
+};
+use crate::transport::Transport;
+use benilla_world::world_map::CurrentMap;
+
+use super::camera::FlyCam;
+use super::{movement_net, Player, SETTLE_TIMEOUT};
+
+/// What one `SMSG_CLIENT_CONTROL_UPDATE` means for us. It says whether a unit may move, not who the
+/// mover is: the server revokes a mind-controlled victim's control by naming the victim.
+#[derive(Debug, PartialEq, Eq)]
+enum ControlVerdict {
+    /// Somebody else drives our body; we stop moving it.
+    Revoked,
+    /// Our own body is ours again.
+    Restored,
+    /// We were handed the reins of another unit, and owe it a mover claim.
+    Granted(u64),
+    /// Another unit may not move: the one we drive (kept, frozen) or one already given back.
+    Released(u64),
+}
+
+/// The pitch a login opens at when no saved camera pose names one.
+const LOGIN_PITCH: f32 = -0.45;
+
+/// Give our own body back on a hand-over: the stop, then `CMSG_MOVE_NOT_ACTIVE_MOVER` (`0x2D1`).
+/// That packet is only ever about our own character: the reference sends it from `SetActiveMover`
+/// for the local player only, and vmangos rejects a guid that is not its confirmed mover, or
+/// another unit still being moved (`MovementHandler.cpp:891-908`).
+///
+/// Never on a fear, confuse or mind control, where our body stays the mover: the packet clears
+/// `m_clientMoverGuid` (`MovementHandler.cpp:913`), so vmangos refuses the ack each later spline
+/// arms (`MoveSplineInit.cpp:131-132`, `MovementHandler.cpp:804`) and drops our movement until a
+/// map change (`MovementHandler.cpp:295-296`, `Map.cpp:448`). Skipped while a server spline owns
+/// the body, as in the reference.
+fn yield_own_body(net_cmds: &NetCommands, player: &mut Player, self_guid: Option<u64>) {
+    movement_net::park_mover(&net_cmds.0, player);
+    let Some(me) = self_guid else { return };
+    if player.server_riding {
+        return;
+    }
+    super::move_trace::mover_claim("NOT_ACTIVE_MOVER", me);
+    let _ = net_cmds.0.send(ClientCommand::NotActiveMover {
+        guid: me,
+        flags: 0,
+        pos: bevy_to_wow(player.pos),
+        orientation: player.face_yaw.rem_euclid(std::f32::consts::TAU),
+        fall_time: 0,
+    });
+}
+
+/// The world-entry grant of the active player's init (`0x6e7f50`): our body is in control again
+/// (`0x6e80b6`). A possession in hand keeps its own state.
+fn hand_back_control(player: &mut Player) {
+    if player.foreign_mover.is_none() {
+        player.control_lost = false;
+    }
+}
+
+/// `self_guid` is `None` before login names us, when no update can be about our body.
+fn control_verdict(mover: u64, allow_move: bool, self_guid: Option<u64>) -> ControlVerdict {
+    match (self_guid == Some(mover), allow_move) {
+        (true, false) => ControlVerdict::Revoked,
+        (true, true) => ControlVerdict::Restored,
+        (false, true) => ControlVerdict::Granted(mover),
+        (false, false) => ControlVerdict::Released(mover),
+    }
+}
+
+/// Apply this frame's server-authored movement and send each ack. Returns the forced speed and
+/// mode changes for the movement stream to ack in wire order, except pre-control or detached,
+/// where they are acked here.
+/// `self_pose` is the streamed self entity's translation and yaw, the take-control target, and
+/// `driven` that body's guid and its own modes word ([`crate::net::UnitMoveModes`]).
+// `control`'s own transports query, passed through.
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
+pub(super) fn apply_server_moves(
+    time: &Time,
+    commands: &mut Commands,
+    player: &mut Player,
+    cam: &mut FlyCam,
+    net_cmds: &NetCommands,
+    teleports: &mut MessageReader<TeleportMessage>,
+    worldports: &mut MessageReader<WorldportMessage>,
+    speed_msgs: &mut MessageReader<SpeedChangeMessage>,
+    mode_msgs: &mut MessageReader<MoveModeMessage>,
+    knock_msgs: &mut MessageReader<KnockBackMessage>,
+    self_moves: &mut MessageReader<SelfMoveMessage>,
+    control_msgs: &mut MessageReader<ClientControlMessage>,
+    self_creates: &mut MessageReader<SelfCreateMover>,
+    self_guid: Option<u64>,
+    transports: &Query<
+        (&Transform, &Guid, Option<&avian3d::prelude::ColliderAabb>),
+        (With<Transport>, Without<Embodied>, Without<FlyCam>),
+    >,
+    self_pose: Option<(Vec3, f32)>,
+    driven: Option<(u64, u32)>,
+) -> Vec<movement_net::OwedAck> {
+    // World entry hands control back before this frame's control packets, so a later revoke wins;
+    // AzerothCore never lifts a battleground's end freeze by packet.
+    let creates: Vec<SelfCreateMover> = self_creates.read().copied().collect();
+    if !creates.is_empty() {
+        hand_back_control(player);
+    }
+    // A grant must be claimed: vmangos drops every `MSG_MOVE_*` for an unconfirmed mover
+    // (`MovementHandler.cpp:291-293`, `Player.cpp:20257-20272`).
+    for c in control_msgs.read() {
+        match control_verdict(c.mover, c.allow_move, self_guid) {
+            // Park, which stops the server extrapolating a run, and say nothing else: the mover has
+            // not changed hands, and `CMSG_MOVE_NOT_ACTIVE_MOVER` would strand us.
+            ControlVerdict::Revoked => {
+                player.control_lost = true;
+                movement_net::park_mover(&net_cmds.0, player);
+            }
+            ControlVerdict::Restored => {
+                player.control_lost = false;
+                player.foreign_mover = None;
+                player.reseat = true;
+                // Re-claim ourselves, as login does (after a possession `m_clientMoverGuid` still
+                // names the creature), and send nothing else: `GetConfirmedMover` resolves the
+                // mismatch to us (`Player.cpp:20267-20269`), so a parting stop for the creature
+                // would move our own character to it.
+                super::move_trace::mover_claim("SET_ACTIVE_MOVER", c.mover);
+                let _ = net_cmds
+                    .0
+                    .send(ClientCommand::SetActiveMover { guid: c.mover });
+            }
+            // Claim it; recording the claim stops our body's pose streaming under its guid.
+            ControlVerdict::Granted(guid) => {
+                // Yield our own body first, on the same channel, while it is still the confirmed
+                // mover, and only once: vmangos re-sends a grant each time a possessed creature
+                // stops fleeing (`FearMovementGenerator.cpp:155`, `Unit.cpp:11157`) and rejects a
+                // second yield (`MovementHandler.cpp:891-897`).
+                if player.foreign_mover.is_none() {
+                    yield_own_body(net_cmds, player, self_guid);
+                }
+                player.control_lost = false;
+                player.foreign_mover = Some(guid);
+                player.reseat = true;
+                super::move_trace::mover_claim("SET_ACTIVE_MOVER", guid);
+                let _ = net_cmds.0.send(ClientCommand::SetActiveMover { guid });
+            }
+            // vmangos sends this on unpossess, after `Restored`, and when the possessed unit is
+            // feared or confused (`Unit.cpp:11157`). As in the reference, only the unit we drive
+            // matters: we keep it but may not move it. Clearing `foreign_mover` would walk our own
+            // body while the server applies our steps to the creature.
+            ControlVerdict::Released(guid) => {
+                if player.foreign_mover == Some(guid) {
+                    player.control_lost = true;
+                }
+            }
+        }
+    }
+    // Cross-map worldport: snap, bump `CurrentMap` for the terrain streamer, ack if required.
+    for w in worldports.read() {
+        player.teleported = true;
+        let riding = w.transport_entry.is_some() && player.ride.is_some();
+        // A TBC transfer may overtake the boat's initial create. NEW_WORLD
+        // still carries deck coordinates. Preserve the local pose until the
+        // destination's transport appears and acknowledge before waiting for it.
+        let boarding = crate::ui_script::is_tbc() && !riding && w.transport_entry.is_some();
+        player.pending_deck =
+            w.transport_entry
+                .filter(|_| boarding)
+                .map(|entry| benilla_protocol::TransportPose {
+                    guid: (u64::from(benilla_protocol::guid::HIGH_MO_TRANSPORT) << 48)
+                        | u64::from(entry),
+                    pos: benilla_protocol::wire::Vector3d {
+                        x: w.position[0],
+                        y: w.position[1],
+                        z: w.position[2],
+                    },
+                    orientation: w.orientation,
+                    seat: -1,
+                });
+        if riding {
+            // Riding through: the pose is deck-local (`Player.cpp:2114`) and the boat survived the
+            // purge. No settle hold: it would drop `MOVEFLAG_ONTRANSPORT` from the next move
+            // packet, which the server reads as a deboard mid-ocean.
+            let ride = player.ride.as_mut().expect("riding checked above");
+            ride.local_pos = wow_to_bevy(w.position);
+            if let Ok((boat, _, _)) = transports.get(ride.entity) {
+                let boat_yaw = boat.rotation.to_euler(EulerRot::YXZ).0;
+                ride.boat_yaw = boat_yaw;
+                player.pos = boat.translation + boat.rotation * ride.local_pos;
+                let dyaw = wrap_pi(w.orientation + boat_yaw - player.face_yaw);
+                player.face_yaw += dyaw;
+                player.model_yaw = wrap_pi(player.model_yaw + dyaw);
+                cam.yaw += dyaw;
+            } else {
+                warn!("worldport: riding but the boat entity is missing — using raw pose");
+                player.pos = wow_to_bevy(w.position);
+                player.ride = None;
+            }
+        } else {
+            // A pending deck supersedes this provisional position on attachment.
+            player.ride = None;
+            player.pos = wow_to_bevy(w.position);
+            player.face_yaw = w.orientation;
+            player.model_yaw = w.orientation; // the body snaps too, no chase
+            cam.yaw = w.orientation;
+            player.settling = true; // hold (gravity off) until the new map's ground streams in
+            player.settle_since = time.elapsed_secs();
+            player.settle_deadline = time.elapsed_secs() + SETTLE_TIMEOUT;
+            // The physics world is still the old map's until the streamer swaps it.
+            player.world_stale = true;
+        }
+        player.move_flags = 0;
+        player.airborne_since = None; // a snap ends any jump arc (no phantom FALL_LAND)
+        commands.insert_resource(CurrentMap(w.map_id));
+        if w.needs_ack {
+            if crate::ui_script::is_tbc() {
+                player.held_speeds.clear();
+            }
+            if riding || boarding {
+                player.owes_worldport_ack = false;
+                let _ = net_cmds.0.send(ClientCommand::WorldportAck);
+                info!(
+                    "worldport: mapId {} @ {:?} (riding, boat-local pose, acked)",
+                    w.map_id, w.position
+                );
+            } else {
+                // The ack waits for the settle release: the reference acks after its blocking
+                // load, and vmangos keeps us out of world until the ack, with no timeout.
+                player.owes_worldport_ack = true;
+                info!(
+                    "worldport: mapId {} @ {:?} (world pose, ack deferred to release)",
+                    w.map_id, w.position
+                );
+            }
+        } else {
+            info!(
+                "worldport: initial login on mapId {} @ {:?}",
+                w.map_id, w.position
+            );
+        }
+    }
+    // Same-map teleport: snap and echo the ack, without which the server freezes our movement.
+    for t in teleports.read() {
+        player.teleported = true;
+        // A transport's own same-map jump keeps its passengers aboard: the packet's tail names the
+        // deck we ride, and the apply re-parents to it rather than dropping us mid-air.
+        let deck = t
+            .transport
+            .filter(|&(guid, ..)| player.ride.as_ref().is_some_and(|r| r.guid == guid));
+        let boat = player
+            .ride
+            .as_ref()
+            .and_then(|r| transports.get(r.entity).ok())
+            .map(|(boat, _, _)| *boat);
+        match (deck, boat) {
+            (Some((_, local, local_yaw)), Some(boat)) => {
+                reseat_on_deck(player, &mut cam.yaw, &boat, local, local_yaw);
+                info!("teleport: kept aboard at deck-local {local:?}");
+            }
+            _ => snap_near_teleport(player, &mut cam.yaw, t, time.elapsed_secs()),
+        }
+        // The echo is the whole handshake: the reference echoes on its next movement tick
+        // (`0x6ed686`) and sends nothing else, and vmangos relocates us only when it lands
+        // (`ExecuteTeleportNear`, `MovementHandler.cpp:237`).
+        let _ = net_cmds.0.send(ClientCommand::TeleportAck {
+            guid: t.guid,
+            counter: t.counter,
+        });
+        info!("teleport: snapped to {:?}, acked", t.position);
+    }
+    // Our body's create forces its mover state in (`0x6f1520`), not a possessed unit's.
+    for c in &creates {
+        if player.foreign_mover.is_none() {
+            apply_self_create(player, c);
+            if crate::ui_script::is_tbc() && player.ride.is_none() {
+                player.pending_deck = c.transport.or(player.pending_deck);
+            }
+        }
+    }
+    // Bare self-addressed moves, after the teleports so a same-frame teleport wins the pose.
+    for m in self_moves.read() {
+        if player.active {
+            apply_self_move(m, player, cam, time, transports);
+        }
+    }
+
+    // Mode grants and forced speeds wait for the take-over below: either may name the unit we were
+    // just handed, whose pose we have not adopted yet.
+    player.held_modes.extend(mode_msgs.read().copied());
+    player.held_speeds.extend(speed_msgs.read().copied());
+
+    // A knockback is only queued here; the mover launches it and acks. The reference enqueues it
+    // (`0x6ecc80`), and its frame update applies it and then acks, so the wire carries the
+    // post-launch `MovementInfo`. Two in one frame queue both: the last launch wins, as the
+    // reference replaces the velocity, and each owes its own ack.
+    for k in knock_msgs.read() {
+        player.knockback.push(super::state::PendingKnockback {
+            guid: k.guid,
+            counter: k.counter,
+            launch: k.launch,
+        });
+    }
+
+    // Take control when the server first reports our position, and again on a mover change; only
+    // the login (`first`) settles, flags a stale world and seats the camera.
+    let seizing = !player.active || player.reseat;
+    if seizing {
+        if let Some((pos, yaw)) = self_pose {
+            let first = !player.active;
+            player.reseat = false;
+            // A mover change tears down the outgoing mover's state, as the reference's mover
+            // setter halts the mover it takes (`0x6ed7e0` -> `0x6e9980`). A login needs none:
+            // `release_on_session_end` already reset the whole resource.
+            if !first {
+                player.vel_y = 0.0;
+                player.horiz_vel = Vec3::ZERO;
+                player.move_flags = 0;
+                player.autorun = false;
+                player.airborne_since = None;
+                player.fall_far = false;
+                player.fall_start_y = pos.y;
+                player.ride = None;
+                // The modes are the unit's own: a possessed unit keeps the root it took while we
+                // only watched it (the Eye of Acherus is rooted before it is handed over).
+                player.modes = super::state::MoveModes::of_unit(driven.map_or(0, |(_, w)| w));
+                // Flight is the body's own movement state: the reference keeps one per unit and the
+                // mover setter (`0x6ee870`) leaves it, so our body lands back in its own, not in the
+                // possessed unit's, and a taken unit starts from none.
+                match player.foreign_mover {
+                    Some(_) if player.own_flying.is_none() => {
+                        player.own_flying = Some(player.flying);
+                        player.flying = false;
+                    }
+                    None => {
+                        if let Some(own) = player.own_flying.take() {
+                            player.flying = own;
+                        }
+                    }
+                    Some(_) => {}
+                }
+                player.vertical.end();
+            }
+            player.pos = pos;
+            player.active = true;
+            if first {
+                player.settling = true; // settle once the initial ground loads
+                player.settle_since = time.elapsed_secs();
+                player.settle_deadline = time.elapsed_secs() + SETTLE_TIMEOUT;
+                player.world_stale = true;
+                // The spawn pose carries the server's facing (the logout orientation): adopt it,
+                // camera behind, as the reference does.
+                cam.yaw = yaw;
+                cam.pitch = player.login_pitch.unwrap_or(LOGIN_PITCH);
+            }
+            // A mover change retargets the camera, whose yaw is relative to its target's facing
+            // (`0x6066e0` takes the new target's): it keeps its side of the new mover, so boarding
+            // a vehicle from behind puts the camera behind the vehicle.
+            if !first {
+                cam.yaw += wrap_pi(yaw - player.face_yaw);
+            }
+            player.face_yaw = yaw;
+            player.model_yaw = yaw;
+            // The first frame owes no `SET_FACING`: the reference sends none until a turn.
+            player.last_facing = yaw.rem_euclid(std::f32::consts::TAU);
+            // `MovementState` comes with the `SelfPlayer` tag, not here: a worldport re-streams
+            // the entity while `player.active` stays true.
+            info!(
+                "took control of {} @ {:?} facing {:.3}{}",
+                match player.foreign_mover {
+                    Some(guid) => format!("possessed unit {guid:#x}"),
+                    None => "player".to_string(),
+                },
+                player.pos,
+                yaw.rem_euclid(std::f32::consts::TAU),
+                crate::run_mode::free_fly_hint()
+            );
+        }
+    }
+
+    // The held grants are released once the driven body is the mover (our own before login, when
+    // nothing is driven yet). Those naming another unit are not ours to apply or ack; that unit's
+    // own word has them ([`crate::net::UnitMoveModes`]).
+    let mover = player.foreign_mover.or(self_guid);
+    let seated = !player.reseat && (!player.active || driven.map(|(g, _)| g) == mover);
+    let (modes, speeds) = if seated {
+        (
+            std::mem::take(&mut player.held_modes),
+            std::mem::take(&mut player.held_speeds),
+        )
+    } else {
+        Default::default()
+    };
+    let ours = |guid: u64| mover.is_none() || Some(guid) == mover;
+
+    // The acked modes: apply to our state now, ack with the live status the frame ends on, as the
+    // reference's drain applies an event and acks from the status it left (`0x6ed17d`). vmangos kicks a root apply-ack without `MOVEFLAG_ROOT`, or defers the root to
+    // landing when the ack carries `JUMPING` or `FALLINGFAR` (`MovementHandler.cpp:715-729`).
+    //
+    // A root applied at once also parks the walk stream and ends the arc, as the reference's root
+    // clears the direction bits and stops the fall (`0x98c517`); moving bits beside ROOT freeze
+    // the reference and raise vmangos's `CHEAT_TYPE_ROOT_MOVE`. Turn bits are not moving bits.
+    let mut owed: Vec<movement_net::OwedAck> = Vec::with_capacity(modes.len() + speeds.len());
+    for m in modes.into_iter().filter(|m| ours(m.guid)) {
+        let before = player.modes.wire_flags();
+        // A root taken while falling off a spline is held off to the landing (`0x98c4f0`: FALLING
+        // and no spline set only the pending bit); an already rooted body takes nothing.
+        let held_off = m.mode == MoveMode::Root
+            && m.apply
+            && !player.modes.rooted
+            && player.airborne_since.is_some()
+            && !player.server_riding;
+        if held_off {
+            player.modes.pending_root = true;
+        } else {
+            player.modes.set(m.mode, m.apply);
+        }
+        if m.mode == MoveMode::Root && m.apply && !held_off {
+            movement_net::park_mover(&net_cmds.0, player);
+            player.airborne_since = None;
+            player.vel_y = 0.0;
+            player.fall_far = false;
+        }
+        // A hover grant jumps you (`Player::hover_launch`): the reference's handler runs the
+        // mover's jump on enable and the fall start on disable before it sets the flag, so Levitate
+        // cast while swimming leaves the water. Disable needs only the far latch: with
+        // `hover_offset` at zero the body falls from rest by itself.
+        else if m.mode == MoveMode::Hover {
+            if m.apply {
+                player.hover_launch = true;
+            } else {
+                player.hover_drop = true;
+            }
+        }
+        // A revoke ends a flight in progress before its ack (`0x6ef860` event 48, the flight stop
+        // `0x98c240`), with no `CMSG_MOVE_SET_FLY` of its own.
+        else if m.mode == MoveMode::CanFly && !m.apply && player.flying {
+            super::flight::land(player);
+        }
+        // Gravity off (`0x98b310` sets the bit) stops a fall where it is (`0x6eba60`: the fall
+        // stop, then the landing); on again, an unsupported body falls by itself.
+        else if m.mode == MoveMode::DisableGravity && m.apply {
+            player.vel_y = 0.0;
+        }
+        info!(
+            "mover mode {:?} {} on {:#x} (acked)",
+            m.mode,
+            if m.apply { "granted" } else { "revoked" },
+            m.guid
+        );
+        let after = player.modes.wire_flags();
+        owed.push(movement_net::OwedAck::Mode {
+            msg: m,
+            flipped: before ^ after,
+            before,
+        });
+    }
+
+    // Forced speed changes: the bridge applied the speed; the ack carries our wire state, which the
+    // server relocates us to. Controlled, the movement stream acks; otherwise our state is the
+    // parked pose, so ack here. Either way the acks go out in wire order.
+    owed.extend(
+        speeds
+            .into_iter()
+            .filter(|s| ours(s.guid))
+            .map(movement_net::OwedAck::Speed),
+    );
+    owed.sort_by_key(movement_net::OwedAck::arrival);
+    if !player.active || player.detached {
+        movement_net::ack_undriven(&net_cmds.0, player, &owed);
+        return Vec::new();
+    }
+    owed
+}
+
+/// A same-map teleport that keeps us aboard: the pose is deck-local, composed through the deck as
+/// the riding worldport does, with no settle hold, which would drop `ON_TRANSPORT` from the next
+/// move and read as a deboard.
+fn reseat_on_deck(
+    player: &mut Player,
+    cam_yaw: &mut f32,
+    boat: &Transform,
+    local: [f32; 3],
+    local_yaw: f32,
+) {
+    let Some(ride) = player.ride.as_mut() else {
+        return;
+    };
+    let boat_yaw = boat.rotation.to_euler(EulerRot::YXZ).0;
+    ride.local_pos = wow_to_bevy(local);
+    ride.boat_yaw = boat_yaw;
+    player.pos = boat.translation + boat.rotation * ride.local_pos;
+    let dyaw = wrap_pi(local_yaw + boat_yaw - player.face_yaw);
+    player.face_yaw += dyaw;
+    player.model_yaw = wrap_pi(player.model_yaw + dyaw);
+    *cam_yaw += dyaw;
+    player.move_flags = 0;
+    player.airborne_since = None; // a snap ends any jump arc (no phantom FALL_LAND)
+}
+
+/// Apply one same-map teleport's snap (`MSG_MOVE_TELEPORT_ACK` inbound); the caller echoes it.
+fn snap_near_teleport(player: &mut Player, cam_yaw: &mut f32, t: &TeleportMessage, now: f32) {
+    // A teleport with no tail for our deck arrives detached (a hearth off a zeppelin): the
+    // reference's apply re-parents to the packet's transport guid, none here. A kept ride would
+    // carry us back onto the deck.
+    player.ride = None;
+    player.pos = wow_to_bevy(t.position);
+    player.face_yaw = t.orientation;
+    *cam_yaw = t.orientation;
+    player.move_flags = 0;
+    player.airborne_since = None; // a snap ends any jump arc (no phantom FALL_LAND)
+    player.settling = true; // hold (gravity off) until the destination loads
+    player.settle_since = now;
+    player.settle_deadline = now + SETTLE_TIMEOUT;
+    // The destination's ground may not have streamed yet.
+    player.world_stale = true;
+    // Voids any self ride: `drive_self_ride` drops it rather than mirror the stale pose over this.
+    player.ride_abort = true;
+}
+
+/// Our body's create-block mover state, forced over a zeroed word (the create block's movement
+/// apply, `0x6f1520`, `0x77fffdff` with force set): the modes, root included, swimming, flight, the
+/// gait and the pitch, so a login mid-flight is flying from its first frame.
+fn apply_self_create(player: &mut Player, c: &SelfCreateMover) {
+    player.modes.merge_from_wire(c.flags);
+    player.modes.rooted = c.flags & move_flags::ROOT != 0;
+    player.swimming = c.flags & move_flags::SWIMMING != 0;
+    player.flying = c.flags & move_flags::FLYING != 0;
+    player.walking = c.flags & move_flags::WALK_MODE != 0;
+    player.mover_pitch = c.pitch;
+}
+
+/// The reference's masked merge of a server-authored `MOVEMENTFLAGS` (`old ^ ((old ^ wire) &
+/// 0x75a07dff)`). `ON_TRANSPORT` is outside the mask, so a server pose never boards or deboards us.
+pub(super) fn merge_server_flags(local: u32, wire: u32) -> u32 {
+    move_flags::merge_server_authored(local, wire)
+}
+
+/// Apply one bare self-addressed `MSG_MOVE_*`, a pose the server wrote for our mover (`.go`,
+/// `.cheat fly`, an anticheat snap-back): a hard snap with no ack. The reference writes the pose
+/// into its live cell and its integrator base, one cell for us ([`Player::pos`]), and our next
+/// heartbeat carries it home.
+///
+/// Deviation: applied at arrival, because our own avatar has no motion to de-jitter; the reference
+/// routes it through the replay chain remotes use, which paces to the sender's cadence and can hold
+/// an early packet (up to 1000 ms in `net::motion`). A self-addressed stream, such as bursting
+/// anticheat snap-backs, would need that pacing.
+// `control`'s own transports query, passed through.
+#[allow(clippy::type_complexity)]
+fn apply_self_move(
+    m: &SelfMoveMessage,
+    player: &mut Player,
+    cam: &mut FlyCam,
+    time: &Time,
+    transports: &Query<
+        (&Transform, &Guid, Option<&avian3d::prelude::ColliderAabb>),
+        (With<Transport>, Without<Embodied>, Without<FlyCam>),
+    >,
+) {
+    let was_falling = player.move_flags & move_flags::FALLING != 0;
+    player.move_flags = merge_server_flags(player.move_flags, m.flags);
+    let now_falling = player.move_flags & move_flags::FALLING != 0;
+
+    // Lift the merged modes into typed state, as `move_flags` is rebuilt every frame; the
+    // reference's merge applies swimming too. `.cheat fly` sends SWIMMING with LEVITATING.
+    player.swimming = player.move_flags & move_flags::SWIMMING != 0;
+    // 3.3.5a's own-mover mask holds FLYING too (`0x6eb730`, `0x77e00dff`).
+    player.flying = player.move_flags & move_flags::FLYING != 0;
+    // The walk bit is lifted too, normally our own echoed back; else a server move would clear it
+    // under a set latch, and the next frame would re-announce the gait.
+    player.walking = player.move_flags & move_flags::WALK_MODE != 0;
+    player.modes.merge_from_wire(player.move_flags);
+    // Neither mode touches `settling`: the terrain streamer releases it in every mode alike.
+
+    player.pos = wow_to_bevy(m.position);
+    // Aim, body and camera turn by the same delta; the reference writes only the mover's facing,
+    // and a hard camera set would yank the view on every `.cheat fly` toggle.
+    let dyaw = wrap_pi(m.orientation - player.face_yaw);
+    player.face_yaw = wrap_pi(player.face_yaw + dyaw);
+    player.model_yaw = wrap_pi(player.model_yaw + dyaw);
+    cam.yaw += dyaw;
+    player.mover_pitch = m.pitch;
+
+    // On a deck the packet moved us within the platform frame (`ON_TRANSPORT` is outside the mask):
+    // re-anchor the local pose, or the next carry undoes the snap. Prefer the wire's deck-local
+    // pose: at a cross-map seam our boat is still frozen on the source continent while `position`
+    // is on the destination, so the subtraction would fling us thousands of yards.
+    if let Some(ride) = player.ride.as_mut() {
+        if let Ok((boat, _, _)) = transports.get(ride.entity) {
+            match m.transport.filter(|t| t.guid == ride.guid) {
+                Some(t) => {
+                    ride.local_pos = wow_to_bevy([t.pos.x, t.pos.y, t.pos.z]);
+                    ride.boat_yaw = boat.rotation.to_euler(EulerRot::YXZ).0;
+                    player.pos = boat.translation + boat.rotation * ride.local_pos;
+                }
+                None => {
+                    ride.local_pos = boat.rotation.inverse() * (player.pos - boat.translation);
+                    ride.boat_yaw = boat.rotation.to_euler(EulerRot::YXZ).0;
+                }
+            }
+        }
+    }
+
+    // The arc follows the merged `FALLING` bit: seeded from the wire when set, ended when it just
+    // cleared.
+    match (was_falling, now_falling) {
+        (_, true) => {
+            let (vel_y, xy) = crate::net::jump_seed(m.jump, m.fall_time, player.modes.feather_fall);
+            let t = m.fall_time as f32 / 1000.0;
+            player.airborne_since = Some(time.elapsed_secs() - t);
+            player.jump_zspeed = m.jump.map_or(0.0, |j| -j.zspeed);
+            player.vel_y = vel_y;
+            player.horiz_vel = wow_to_bevy([xy[0], xy[1], 0.0]);
+            // Where this arc launched, recovered from the pose it is at now: `z = z₀ + v₀t − ½gt²`.
+            player.fall_start_y =
+                player.pos.y - (player.jump_zspeed * t - 0.5 * crate::player::GRAVITY * t * t);
+            player.fall_far = player.move_flags & move_flags::FALLING_FAR != 0;
+            player.airborne_dirs = player.move_flags & move_flags::ANY_MOVE;
+        }
+        (true, false) => {
+            // Ended by the server (`Unit.cpp:10073` strips `JUMPING|FALLINGFAR`), silently: the
+            // packet moved us, so there is no fall height to report.
+            player.airborne_since = None;
+            player.fall_far = false;
+            player.vel_y = 0.0;
+        }
+        (false, false) => {}
+    }
+    player.wedged = false;
+    player.wedge_still = 0;
+}
+
+/// On a `/logout` or a lost session, reset the whole resource to its boot state, so the next login
+/// owes nothing to the ended one. Whole, not by field: `/logout` roots us for the countdown
+/// (`MiscHandler.cpp:329`) and the next session never unroots, so any kept mover state persists.
+/// The reference also keeps no mover state, shutting the game down on logout.
+pub(super) fn release_on_session_end(
+    mut logouts: MessageReader<crate::net::LoggedOutMessage>,
+    mut lost: MessageReader<crate::net::DisconnectedMessage>,
+    mut player: ResMut<Player>,
+) {
+    // `|`, not `||`: both readers must drain, or the unread one carries into the next frame.
+    if logouts.read().next().is_some() | lost.read().any(|m| m.session_over) {
+        // vmangos re-sends the modes the new session holds (`Player.cpp:19297-19311`).
+        *player = Player::default();
+    }
+}
+
+#[cfg(test)]
+mod session_end_tests {
+    use super::*;
+    use crate::net::{DisconnectedMessage, LoggedOutMessage};
+    use benilla_protocol::SessionEnd;
+
+    fn harness() -> App {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .init_resource::<Player>()
+            .add_message::<LoggedOutMessage>()
+            .add_message::<DisconnectedMessage>()
+            .add_systems(Update, release_on_session_end);
+        app
+    }
+
+    /// A session that ran: in world, moving, every mode granted, the reins in other hands.
+    fn a_session_that_ran(app: &mut App) {
+        let mut p = app.world_mut().resource_mut::<Player>();
+        p.active = true;
+        p.modes = super::super::state::MoveModes {
+            rooted: true,
+            pending_root: true,
+            water_walking: true,
+            feather_fall: true,
+            hover: true,
+            levitating: true,
+            can_fly: true,
+            swim_fly_transition: true,
+        };
+        p.autorun = true;
+        p.control_lost = true;
+        p.foreign_mover = Some(0xBB);
+        p.server_riding = true;
+        p.swimming = true;
+        p.move_flags = crate::creature_anim::move_flags::FORWARD;
+        p.pos = Vec3::new(10.0, 20.0, 30.0);
+        p.owes_worldport_ack = true;
+        p.airborne_since = Some(4.0);
+        p.wedged = true;
+    }
+
+    /// `/logout` roots us (`MiscHandler.cpp:329`) and the next login is never unrooted:
+    /// `SendInitialPacketsAfterAddToMap` re-roots only for a stun (`Player.cpp:19297-19311`).
+    /// Checked against `Player::default()` whole, so a new field is covered.
+    #[test]
+    fn a_logout_takes_every_grant_the_ended_session_made() {
+        let mut app = harness();
+        a_session_that_ran(&mut app);
+        app.world_mut().write_message(LoggedOutMessage);
+        app.update();
+
+        let p = app.world().resource::<Player>();
+        assert!(
+            p.modes == Default::default(),
+            "the granted modes belonged to the mover that just ended — a root that survives \
+             `/logout` means the character re-enters the world and WASD is dead"
+        );
+        assert!(
+            *p == Player::default(),
+            "and nothing else survives either: the session boundary returns the resource to the \
+             state `player::setup` inserts at boot"
+        );
+    }
+
+    /// A lost session is a different message on a different reader; the `|` draining both matters.
+    #[test]
+    fn a_lost_session_takes_them_too() {
+        let mut app = harness();
+        a_session_that_ran(&mut app);
+        app.world_mut().write_message(DisconnectedMessage {
+            reason: "world stream closed".into(),
+            end: SessionEnd::Lost,
+            session_over: true,
+            kick_reason: 0,
+        });
+        app.update();
+
+        assert!(*app.world().resource::<Player>() == Player::default());
+    }
+
+    /// `session_over: false` (the logout's own teardown, a seamless reconnect) keeps the body ours.
+    #[test]
+    fn a_teardown_that_is_not_the_end_keeps_the_avatar() {
+        let mut app = harness();
+        a_session_that_ran(&mut app);
+        app.world_mut().write_message(DisconnectedMessage {
+            reason: "logged out".into(),
+            end: SessionEnd::LoggedOut,
+            session_over: false,
+            kick_reason: 0,
+        });
+        app.update();
+
+        let p = app.world().resource::<Player>();
+        assert!(
+            p.active,
+            "the session is not over — the avatar is still ours"
+        );
+        assert!(p.modes.rooted, "and so is everything granted to its mover");
+    }
+}
+
+#[cfg(test)]
+mod self_move_tests {
+    use super::merge_server_flags;
+    use crate::creature_anim::move_flags as f;
+
+    /// `ON_TRANSPORT` is outside the reference's `0x75a07dff` mask; `FALLING` is inside, which is
+    /// how `.go forward` ends an arc.
+    #[test]
+    fn a_server_move_owns_the_wire_bits_and_leaves_the_transport_bit_alone() {
+        // Riding a boat, running forward. The server says: standing still, falling, not on a boat.
+        let local = f::ON_TRANSPORT | f::FORWARD;
+        let wire = f::FALLING;
+        let merged = merge_server_flags(local, wire);
+        assert_eq!(
+            merged & f::ON_TRANSPORT,
+            f::ON_TRANSPORT,
+            "the packet must not deboard a rider — bit 25 is the client's"
+        );
+        assert_eq!(merged & f::FALLING, f::FALLING, "the wire owns FALLING");
+        assert_eq!(merged & f::FORWARD, 0, "and it owns the direction bits too");
+
+        assert_eq!(merge_server_flags(0, f::ON_TRANSPORT), 0);
+    }
+
+    /// `Player::SetFly` sends `LEVITATING | SWIMMING | MOVED | FLYING` (`Player.cpp:4595`).
+    #[test]
+    fn the_fly_toggle_arrives_whole() {
+        const SET_FLY: u32 = f::LEVITATING | f::SWIMMING | 0x0080_0000 | 0x0100_0000;
+        let merged = merge_server_flags(f::FORWARD, SET_FLY);
+        assert_eq!(merged & f::LEVITATING, f::LEVITATING);
+        assert_eq!(merged & f::SWIMMING, f::SWIMMING);
+        // `.cheat fly off` sends flags 0.
+        assert_eq!(
+            merge_server_flags(merged, 0) & (f::LEVITATING | f::SWIMMING),
+            0
+        );
+    }
+
+    #[test]
+    fn every_modelled_flag_but_the_transport_bit_is_server_authored() {
+        for (name, bit) in [
+            ("LEVITATING", f::LEVITATING),
+            ("FORWARD", f::FORWARD),
+            ("BACKWARD", f::BACKWARD),
+            ("STRAFE_LEFT", f::STRAFE_LEFT),
+            ("STRAFE_RIGHT", f::STRAFE_RIGHT),
+            ("TURN_LEFT", f::TURN_LEFT),
+            ("TURN_RIGHT", f::TURN_RIGHT),
+            ("WALK_MODE", f::WALK_MODE),
+            ("ROOT", f::ROOT),
+            ("FALLING", f::FALLING),
+            ("FALLING_FAR", f::FALLING_FAR),
+            ("SWIMMING", f::SWIMMING),
+            ("WATER_WALKING", f::WATER_WALKING),
+            ("ASCENDING", f::ASCENDING),
+            ("DESCENDING", f::DESCENDING),
+            ("CAN_FLY", f::CAN_FLY),
+            ("FLYING", f::FLYING),
+        ] {
+            assert_eq!(
+                bit & f::SERVER_AUTHORED,
+                bit,
+                "{name} must be inside the mask"
+            );
+        }
+        assert_eq!(f::ON_TRANSPORT & f::SERVER_AUTHORED, 0);
+    }
+
+    /// A login mid-flight: the create forces CAN_FLY, FLYING and the pitch in (`0x6f1520`), and a
+    /// later create on the ground takes them away again.
+    #[test]
+    fn our_create_block_seeds_flight_and_the_modes() {
+        let mut p = super::Player::default();
+        super::apply_self_create(
+            &mut p,
+            &crate::net::SelfCreateMover {
+                flags: f::CAN_FLY | f::FLYING | f::HOVER | f::ROOT,
+                transport: None,
+                pitch: 0.4,
+            },
+        );
+        assert!(p.modes.can_fly && p.flying && p.modes.hover && p.modes.rooted);
+        assert!(!p.swimming);
+        assert_eq!(p.mover_pitch, 0.4);
+        super::apply_self_create(
+            &mut p,
+            &crate::net::SelfCreateMover {
+                flags: 0,
+                transport: None,
+                pitch: 0.0,
+            },
+        );
+        assert!(!p.modes.can_fly && !p.flying && !p.modes.hover && !p.modes.rooted);
+    }
+}
+
+#[cfg(test)]
+mod control_tests {
+    use super::*;
+
+    const ME: u64 = 0x0000_0000_0000_0045;
+    const VICTIM: u64 = 0x0000_0000_0000_0099;
+    const CREATURE: u64 = 0xF130_000C_1A00_A2B4;
+
+    /// A battleground's end revokes control and never restores it; the world entry after the
+    /// teleport out hands it back (`0x6e80b6`). A possession keeps its own state.
+    #[test]
+    fn a_world_entry_hands_back_a_revoked_control() {
+        let mut p = Player {
+            control_lost: true,
+            ..Player::default()
+        };
+        hand_back_control(&mut p);
+        assert!(!p.control_lost, "the frozen body moves again");
+
+        let mut possessing = Player {
+            control_lost: true,
+            foreign_mover: Some(CREATURE),
+            ..Player::default()
+        };
+        hand_back_control(&mut possessing);
+        assert!(possessing.control_lost);
+    }
+
+    #[test]
+    fn naming_us_is_never_a_grant_and_naming_another_is_never_about_our_body() {
+        assert_eq!(
+            control_verdict(ME, false, Some(ME)),
+            ControlVerdict::Revoked,
+            "the server revokes by naming US — this is the mind-controlled victim's packet"
+        );
+        assert_eq!(
+            control_verdict(ME, true, Some(ME)),
+            ControlVerdict::Restored
+        );
+        assert_eq!(
+            control_verdict(CREATURE, true, Some(ME)),
+            ControlVerdict::Granted(CREATURE)
+        );
+        assert_eq!(
+            control_verdict(CREATURE, false, Some(ME)),
+            ControlVerdict::Released(CREATURE)
+        );
+    }
+
+    /// vmangos's Mind Control sequences; the caster's end restores before it releases.
+    #[test]
+    fn the_mind_control_sequences_classify_in_order() {
+        // Caster, possession start: one grant naming the victim.
+        assert_eq!(
+            control_verdict(VICTIM, true, Some(ME)),
+            ControlVerdict::Granted(VICTIM)
+        );
+        // Caster, possession end: `(self, 1)` then `(victim, 0)` (`SpellAuras.cpp:3023-3024`).
+        let caster_end = [
+            control_verdict(ME, true, Some(ME)),
+            control_verdict(VICTIM, false, Some(ME)),
+        ];
+        assert_eq!(
+            caster_end,
+            [ControlVerdict::Restored, ControlVerdict::Released(VICTIM)],
+            "restore lands BEFORE the release; last-packet-wins would strand the caster"
+        );
+
+        // The victim's own client: revoked at the start, restored at the end.
+        assert_eq!(
+            control_verdict(VICTIM, false, Some(VICTIM)),
+            ControlVerdict::Revoked
+        );
+        assert_eq!(
+            control_verdict(VICTIM, true, Some(VICTIM)),
+            ControlVerdict::Restored
+        );
+    }
+
+    #[test]
+    fn an_unknown_self_guid_never_revokes_our_own_body() {
+        assert_eq!(
+            control_verdict(ME, false, None),
+            ControlVerdict::Released(ME),
+            "with no self guid this is somebody else's unit, not our body being frozen"
+        );
+        assert_eq!(control_verdict(ME, true, None), ControlVerdict::Granted(ME));
+    }
+}
+
+#[cfg(test)]
+mod teleport_tests {
+    use super::*;
+
+    /// Hearthing off a zeppelin or a lift is a same-map teleport.
+    #[test]
+    fn a_near_teleport_leaves_the_transport() {
+        let mut player = Player {
+            active: true,
+            ride: Some(super::super::state::PlayerRide {
+                entity: Entity::PLACEHOLDER,
+                guid: 0x1F,
+                local_pos: Vec3::new(1.0, 0.0, 2.0),
+                boat_yaw: 0.5,
+            }),
+            ..Default::default()
+        };
+        let mut cam_yaw = 0.0;
+        let t = TeleportMessage {
+            guid: 0x45,
+            counter: 1,
+            position: [-8_913.0, -136.0, 81.0],
+            orientation: 1.25,
+            transport: None,
+        };
+        snap_near_teleport(&mut player, &mut cam_yaw, &t, 10.0);
+        assert!(player.ride.is_none(), "the snap deboards");
+        assert_eq!(player.pos, wow_to_bevy(t.position));
+        assert_eq!((player.face_yaw, cam_yaw), (1.25, 1.25));
+        assert!(player.settling && player.ride_abort && player.world_stale);
+    }
+
+    /// A transport's same-map jump keeps its rider: the deck-local pose composes through the deck,
+    /// with no settle hold and the ride kept.
+    #[test]
+    fn a_teleport_naming_our_deck_keeps_us_aboard() {
+        let mut player = Player {
+            active: true,
+            ride: Some(super::super::state::PlayerRide {
+                entity: Entity::PLACEHOLDER,
+                guid: 0x1F,
+                local_pos: Vec3::ZERO,
+                boat_yaw: 0.0,
+            }),
+            ..Default::default()
+        };
+        let mut cam_yaw = 0.0;
+        let boat = Transform::from_translation(Vec3::new(100.0, 50.0, -20.0))
+            .with_rotation(Quat::from_rotation_y(std::f32::consts::FRAC_PI_2));
+        let local = [3.0, -2.0, -16.5];
+        reseat_on_deck(&mut player, &mut cam_yaw, &boat, local, 0.25);
+        let ride = player.ride.as_ref().expect("still aboard");
+        assert_eq!(ride.local_pos, wow_to_bevy(local));
+        let want = boat.translation + boat.rotation * wow_to_bevy(local);
+        assert!(
+            player.pos.distance(want) < 1.0e-4,
+            "{:?} vs {want:?}",
+            player.pos
+        );
+        assert!((player.face_yaw - (0.25 + std::f32::consts::FRAC_PI_2)).abs() < 1.0e-5);
+        assert!(
+            !player.settling && !player.ride_abort,
+            "no settle hold, no ride abort"
+        );
+    }
+}
+
+/// The hand-over to a possessed unit: its acked modes and forced speeds wait until we drive it,
+/// then apply and ack under its guid with its pose, over the root it took while observed.
+#[cfg(test)]
+mod handover_tests {
+    use super::*;
+    use crate::creature_anim::move_flags;
+    use crate::net::{GuidIndex, UnitMoveModes};
+    use benilla_protocol::SpeedKind;
+    use crossbeam_channel::Receiver;
+
+    const ME: u64 = 0x45;
+    const EYE: u64 = 0xF130_006F_5F29_221A;
+
+    #[derive(Resource, Default)]
+    struct Returned(Vec<movement_net::OwedAck>);
+
+    /// The camera the steps share, so a yaw carried on one frame is seen on the next.
+    #[derive(Resource)]
+    struct TestCam(FlyCam);
+
+    impl Default for TestCam {
+        fn default() -> Self {
+            Self(FlyCam {
+                yaw: 0.0,
+                pitch: 0.0,
+                speed: 0.0,
+            })
+        }
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn step(
+        time: Res<Time>,
+        mut commands: Commands,
+        mut player: ResMut<Player>,
+        net: Res<NetCommands>,
+        mut r: (
+            MessageReader<TeleportMessage>,
+            MessageReader<WorldportMessage>,
+            MessageReader<SpeedChangeMessage>,
+            MessageReader<MoveModeMessage>,
+            MessageReader<KnockBackMessage>,
+            MessageReader<SelfMoveMessage>,
+            MessageReader<ClientControlMessage>,
+            MessageReader<SelfCreateMover>,
+        ),
+        transports: Query<
+            (&Transform, &Guid, Option<&avian3d::prelude::ColliderAabb>),
+            (With<Transport>, Without<Embodied>, Without<FlyCam>),
+        >,
+        body: Query<(&Transform, &Guid, Option<&UnitMoveModes>), With<Embodied>>,
+        mut out: ResMut<Returned>,
+        mut cam: ResMut<TestCam>,
+    ) {
+        let cam = &mut cam.0;
+        let driven = body.single().ok();
+        let acks = apply_server_moves(
+            &time,
+            &mut commands,
+            &mut player,
+            cam,
+            &net,
+            &mut r.0,
+            &mut r.1,
+            &mut r.2,
+            &mut r.3,
+            &mut r.4,
+            &mut r.5,
+            &mut r.6,
+            &mut r.7,
+            Some(ME),
+            &transports,
+            driven.map(|(t, ..)| (t.translation, t.rotation.to_euler(EulerRot::YXZ).0)),
+            driven.map(|(_, g, m)| (g.0, m.map_or(0, |m| m.0))),
+        );
+        // The mode acks as the stream sends them, from this frame's status: here the parked one.
+        let modes: Vec<_> = acks
+            .iter()
+            .filter(|a| matches!(a, movement_net::OwedAck::Mode { .. }))
+            .copied()
+            .collect();
+        movement_net::ack_undriven(&net.0, &player, &modes);
+        out.0 = acks;
+    }
+
+    /// A teleport ends the auto-move, the near and the far alike (`0x72d2d0`, `0x72aec0(1, 0)`).
+    #[test]
+    fn a_teleport_owes_the_auto_move_its_end() {
+        let (mut app, ..) = harness();
+        assert!(!app.world().resource::<Player>().teleported);
+        app.world_mut().write_message(TeleportMessage {
+            guid: ME,
+            counter: 1,
+            position: [1.0, 2.0, 3.0],
+            orientation: 0.0,
+            transport: None,
+        });
+        app.update();
+        assert!(app.world().resource::<Player>().teleported);
+    }
+
+    fn harness() -> (App, Entity, Entity, Receiver<ClientCommand>) {
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .insert_resource(NetCommands(tx))
+            .init_resource::<Player>()
+            .init_resource::<Returned>()
+            .init_resource::<TestCam>()
+            .init_resource::<GuidIndex>()
+            .add_message::<TeleportMessage>()
+            .add_message::<WorldportMessage>()
+            .add_message::<SpeedChangeMessage>()
+            .add_message::<MoveModeMessage>()
+            .add_message::<KnockBackMessage>()
+            .add_message::<SelfMoveMessage>()
+            .add_message::<ClientControlMessage>()
+            .add_message::<SelfCreateMover>()
+            .add_systems(Update, step);
+        let me = app
+            .world_mut()
+            .spawn((Guid(ME), Transform::from_xyz(1.0, 2.0, 3.0), Embodied))
+            .id();
+        // Rooted by `SMSG_SPLINE_MOVE_ROOT` while we only watched it.
+        let eye = app
+            .world_mut()
+            .spawn((
+                Guid(EYE),
+                Transform::from_xyz(10.0, 503.8, 20.0),
+                UnitMoveModes(move_flags::ROOT),
+            ))
+            .id();
+        app.update(); // our own body taken at login
+        rx.try_iter().count();
+        (app, me, eye, rx)
+    }
+
+    fn root(apply: bool) -> MoveModeMessage {
+        MoveModeMessage {
+            guid: EYE,
+            counter: 7,
+            mode: MoveMode::Root,
+            apply,
+            arrival: 0,
+        }
+    }
+
+    fn mode_acks(rx: &Receiver<ClientCommand>) -> Vec<(u64, MoveMode, bool, u32, [f32; 3])> {
+        rx.try_iter()
+            .filter_map(|c| match c {
+                ClientCommand::MoveModeAck {
+                    guid,
+                    mode,
+                    apply,
+                    flags,
+                    pos,
+                    ..
+                } => Some((guid, mode, apply, flags, pos)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_possessed_unit_s_grants_wait_for_its_body_then_ack_under_its_guid_and_pose() {
+        let (mut app, me, eye, rx) = harness();
+        let w = app.world_mut();
+        w.write_message(ClientControlMessage {
+            mover: EYE,
+            allow_move: true,
+        });
+        w.write_message(root(false));
+        w.write_message(SpeedChangeMessage {
+            guid: EYE,
+            kind: SpeedKind::Flight,
+            counter: 3,
+            speed: 7.5,
+            arrival: 0,
+        });
+        app.update();
+        assert!(
+            mode_acks(&rx).is_empty(),
+            "the grant frame still drives our own body: an ack now would put our pose on the eye"
+        );
+        assert!(app.world().resource::<Returned>().0.is_empty());
+
+        // `maintain_embodiment` moves the body over and asks for a re-seat.
+        app.world_mut().entity_mut(me).remove::<Embodied>();
+        app.world_mut().entity_mut(eye).insert(Embodied);
+        app.world_mut().resource_mut::<Player>().reseat = true;
+        app.update();
+
+        let acks = mode_acks(&rx);
+        let eye_pos = bevy_to_wow(Vec3::new(10.0, 503.8, 20.0));
+        assert_eq!(acks.len(), 1);
+        let (guid, mode, apply, flags, pos) = acks[0];
+        assert_eq!((guid, mode, apply), (EYE, MoveMode::Root, false));
+        assert_eq!(pos, eye_pos, "the eye's own pose");
+        assert_eq!(flags & move_flags::ROOT, 0, "the unroot rebuilds the word");
+        let speeds: Vec<_> = app
+            .world()
+            .resource::<Returned>()
+            .0
+            .iter()
+            .filter_map(|a| match a {
+                movement_net::OwedAck::Speed(s) => Some(s.guid),
+                movement_net::OwedAck::Mode { .. } => None,
+            })
+            .collect();
+        assert_eq!(
+            speeds,
+            [EYE],
+            "the eye's forced speed goes to the stream's ack"
+        );
+    }
+
+    /// The camera's yaw is relative to its target's facing (`0x6066e0`): on the hand-over it keeps
+    /// its side of the new mover, and of our body on the way back.
+    #[test]
+    fn a_mover_change_carries_the_camera_to_the_same_side_of_the_new_mover() {
+        let (mut app, me, eye, _rx) = harness();
+        let face = |app: &mut App, e: Entity, yaw: f32| {
+            app.world_mut().get_mut::<Transform>(e).unwrap().rotation = Quat::from_rotation_y(yaw);
+        };
+        let cam_yaw = |app: &App| app.world().resource::<TestCam>().0.yaw;
+        let off = |a: f32, b: f32| wrap_pi(a - b);
+        // Our body faces 0.3 and the camera sits 0.5 to its left.
+        face(&mut app, me, 0.3);
+        app.world_mut().resource_mut::<Player>().face_yaw = 0.3;
+        app.world_mut().resource_mut::<TestCam>().0.yaw = 0.8;
+        face(&mut app, eye, 2.0);
+        app.world_mut().write_message(ClientControlMessage {
+            mover: EYE,
+            allow_move: true,
+        });
+        app.update();
+        app.world_mut().entity_mut(me).remove::<Embodied>();
+        app.world_mut().entity_mut(eye).insert(Embodied);
+        app.world_mut().resource_mut::<Player>().reseat = true;
+        app.update();
+        assert!(
+            (off(cam_yaw(&app), 2.0) - 0.5).abs() < 1e-5,
+            "{}",
+            cam_yaw(&app)
+        );
+        assert!((off(app.world().resource::<Player>().face_yaw, 2.0)).abs() < 1e-5);
+
+        // Back home, 0.5 to the left of our body again.
+        app.world_mut().write_message(ClientControlMessage {
+            mover: ME,
+            allow_move: true,
+        });
+        app.update();
+        app.world_mut().entity_mut(eye).remove::<Embodied>();
+        app.world_mut().entity_mut(me).insert(Embodied);
+        app.world_mut().resource_mut::<Player>().reseat = true;
+        app.update();
+        assert!(
+            (off(cam_yaw(&app), 0.3) - 0.5).abs() < 1e-5,
+            "{}",
+            cam_yaw(&app)
+        );
+    }
+
+    #[test]
+    fn a_unit_taken_over_keeps_the_root_it_took_while_watched() {
+        let (mut app, me, eye, rx) = harness();
+        app.world_mut().write_message(ClientControlMessage {
+            mover: EYE,
+            allow_move: true,
+        });
+        app.update();
+        app.world_mut().entity_mut(me).remove::<Embodied>();
+        app.world_mut().entity_mut(eye).insert(Embodied);
+        app.world_mut().resource_mut::<Player>().reseat = true;
+        app.update();
+        assert!(
+            app.world().resource::<Player>().modes.rooted,
+            "the Eye of Acherus is rooted before the hand-over and must hang where it is"
+        );
+
+        // A grant for our own body while we drive the eye is not the eye's.
+        app.world_mut().write_message(MoveModeMessage {
+            guid: ME,
+            ..root(false)
+        });
+        app.update();
+        assert!(mode_acks(&rx).is_empty());
+        assert!(app.world().resource::<Player>().modes.rooted);
+
+        app.world_mut().write_message(root(false));
+        app.update();
+        assert_eq!(mode_acks(&rx).len(), 1);
+        assert!(!app.world().resource::<Player>().modes.rooted);
+    }
+
+    /// A root taken mid-fall off a spline is held off as a pending root (`0x98c4f0`), and its ack
+    /// says so; an unroot clears it; on the ground the root applies at once.
+    #[test]
+    fn a_root_taken_mid_fall_waits_for_the_landing() {
+        let (mut app, _me, _eye, rx) = harness();
+        let own = |apply| MoveModeMessage {
+            guid: ME,
+            ..root(apply)
+        };
+        app.world_mut().resource_mut::<Player>().airborne_since = Some(0.0);
+        app.world_mut().write_message(own(true));
+        app.update();
+        let player = app.world().resource::<Player>();
+        assert!(!player.modes.rooted && player.modes.pending_root);
+        assert!(player.airborne_since.is_some(), "the fall goes on");
+        let acks = mode_acks(&rx);
+        assert_eq!(acks.len(), 1);
+        let flags = acks[0].3;
+        assert_eq!(
+            (flags & move_flags::PENDING_ROOT, flags & move_flags::ROOT),
+            (move_flags::PENDING_ROOT, 0),
+            "the ack carries the pending bit, not ROOT: {flags:#x}"
+        );
+
+        app.world_mut().write_message(own(false));
+        app.update();
+        let modes = app.world().resource::<Player>().modes;
+        assert!(
+            !modes.rooted && !modes.pending_root,
+            "the unroot clears both"
+        );
+
+        app.world_mut().resource_mut::<Player>().airborne_since = None;
+        app.world_mut().write_message(own(true));
+        app.update();
+        let modes = app.world().resource::<Player>().modes;
+        assert!(
+            modes.rooted && !modes.pending_root,
+            "on the ground the root applies at once"
+        );
+    }
+
+    /// The Eye of Acherus launch: a speed change and a can-fly grant in one frame come back in
+    /// wire order, each with the mode bits its own packet flipped.
+    #[test]
+    fn a_frame_s_speed_and_mode_changes_are_owed_in_wire_order() {
+        let (mut app, _me, _eye, _rx) = harness();
+        let speed = |arrival| SpeedChangeMessage {
+            guid: ME,
+            kind: SpeedKind::Run,
+            counter: 3,
+            speed: 14.0,
+            arrival,
+        };
+        let can_fly = |apply, arrival| MoveModeMessage {
+            guid: ME,
+            counter: 4,
+            mode: MoveMode::CanFly,
+            apply,
+            arrival,
+        };
+        // Written to their own channels in the opposite order to the wire's.
+        app.world_mut().write_message(can_fly(true, 2));
+        app.world_mut().write_message(speed(1));
+        app.update();
+        let owed = app.world().resource::<Returned>().0.clone();
+        assert_eq!(
+            owed,
+            [
+                movement_net::OwedAck::Speed(speed(1)),
+                movement_net::OwedAck::Mode {
+                    msg: can_fly(true, 2),
+                    flipped: move_flags::CAN_FLY,
+                    before: 0,
+                },
+            ]
+        );
+
+        app.world_mut().write_message(speed(3));
+        app.world_mut().write_message(can_fly(false, 4));
+        app.update();
+        let owed = app.world().resource::<Returned>().0.clone();
+        assert_eq!(
+            owed,
+            [
+                movement_net::OwedAck::Speed(speed(3)),
+                movement_net::OwedAck::Mode {
+                    msg: can_fly(false, 4),
+                    flipped: move_flags::CAN_FLY,
+                    before: move_flags::CAN_FLY,
+                },
+            ]
+        );
+    }
+
+    /// Flight is each body's own: cancelling a flying Eye of Acherus lands us back on our feet,
+    /// and a body that flew before the possession flies again when it comes back.
+    #[test]
+    fn each_body_keeps_its_own_flight_across_a_possession() {
+        let hand = |app: &mut App, from: Entity, to: Entity, mover: u64| {
+            app.world_mut().write_message(ClientControlMessage {
+                mover,
+                allow_move: true,
+            });
+            app.update();
+            app.world_mut().entity_mut(from).remove::<Embodied>();
+            app.world_mut().entity_mut(to).insert(Embodied);
+            app.world_mut().resource_mut::<Player>().reseat = true;
+            app.update();
+        };
+        for own in [false, true] {
+            let (mut app, me, eye, _rx) = harness();
+            app.world_mut().resource_mut::<Player>().flying = own;
+            hand(&mut app, me, eye, EYE);
+            assert!(
+                !app.world().resource::<Player>().flying,
+                "the taken eye starts from its own state"
+            );
+            // The eye takes off under its own grant.
+            app.world_mut().resource_mut::<Player>().flying = true;
+            hand(&mut app, eye, me, ME);
+            let player = app.world().resource::<Player>();
+            assert!(player.foreign_mover.is_none());
+            assert_eq!(
+                player.flying, own,
+                "our body comes back in its own flight state"
+            );
+        }
+    }
+}

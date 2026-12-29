@@ -1,0 +1,125 @@
+<Ui>
+    <!--
+        benilla's fixes to the stock FrameXML Lua, loaded after every stock file.
+    -->
+    <Script><![CDATA[
+        -- Deviation: re-runs UIParent_ManageFramePositions after DurabilityFrame's own OnEvent. The
+        -- pass seats the frame 20 further in while a side glyph shows (UIParent.lua:1759-1768),
+        -- but the stock frame runs it only from OnShow/OnHide, so a glyph appearing while the frame
+        -- is shown leaves the shield's overhang off the screen edge. The stock handler runs first,
+        -- unchanged, on the arguments the dispatch passed.
+        if DurabilityFrame then
+            local refOnEvent = DurabilityFrame:GetScript("OnEvent")
+            DurabilityFrame:SetScript("OnEvent", function(self, ...)
+                if refOnEvent then refOnEvent(self, ...) end
+                UIParent_ManageFramePositions()
+            end)
+        end
+
+        -- The 8606 panel stages the selected resolution on Okay. Mark the pending size so
+        -- its save routine commits the video settings even when refresh and all checkboxes agree.
+        if OptionsFrame_Save and OptionsFrameResolutionDropDown then
+            local saveVideoOptions = OptionsFrame_Save
+            function OptionsFrame_Save()
+                local resolution = UIDropDownMenu_GetSelectedID(OptionsFrameResolutionDropDown)
+                if resolution and resolution ~= GetCurrentResolution() then
+                    OptionsFrame.GXRestart = 1
+                end
+                saveVideoOptions()
+            end
+        end
+
+        -- The 8606 hidden search panels refresh on party and meeting-stone events. Without
+        -- their legacy query APIs, defer those background refreshes until the UI is opened.
+        if LFGParentFrame then
+            local parentEvent = LFGParentFrame_OnEvent
+            local playerSearchEvent = LFGFrame_OnEvent
+            local memberSearchEvent = LFMFrame_OnEvent
+            function LFGParentFrame_OnEvent(...)
+                if LFGParentFrame:IsShown() or CanSendLFGQuery then
+                    return parentEvent(...)
+                end
+            end
+            function LFGFrame_OnEvent(...)
+                if LFGParentFrame:IsShown() or GetLookingForGroup then
+                    return playerSearchEvent(...)
+                end
+            end
+            function LFMFrame_OnEvent(...)
+                if LFGParentFrame:IsShown() or GetNumLFGResults then
+                    return memberSearchEvent(...)
+                end
+            end
+
+            -- An unused 8606 battlefield queue is "none"; the panel checks this before
+            -- joining the queue's name and instance number into a label.
+            local getBattlefieldStatus = GetBattlefieldStatus
+            function GetBattlefieldStatus(...)
+                local status, name, instance, minimum, maximum, size, rated = getBattlefieldStatus(...)
+                return status or "none", name, instance, minimum, maximum, size, rated
+            end
+        end
+
+        -- Deviation: every Effects row applies on Okay here, so none asks for a restart or a
+        -- logout. The stock table marks Texture Filtering and Player Texture gameRestart and
+        -- Terrain Texture and Terrain Highlights logout (VideoOptionsPanels.lua:384-399), which
+        -- BlizzardOptionsPanel_OnEvent copies onto the controls at PLAYER_ENTERING_WORLD
+        -- (OptionsPanelTemplates.lua:326-329) for VideoOptionsFrame_OnHide's popups and the
+        -- tooltips' requirement line.
+        if EffectsPanelOptions then
+            for _, entry in pairs(EffectsPanelOptions) do
+                entry.gameRestart = nil
+                entry.logout = nil
+                entry.tooltipRequirement = nil
+            end
+        end
+
+        -- Roster events can precede the load-on-demand combat log during a
+        -- login redirect. Its settings frame already exists at that point.
+        if select(2, GetBuildInfo()) == "8606" and CombatConfigSettings then
+            local onRoster = CombatConfigSettings:GetScript("OnEvent")
+            if onRoster then
+                CombatConfigSettings:SetScript("OnEvent", function(...)
+                    if Blizzard_CombatLog_Update_QuickButtons then
+                        return onRoster(...)
+                    end
+                end)
+            end
+        end
+
+        -- An 8606 bank log reply can arrive after the player returns to the item grid.
+        -- The stock event handler has no row count outside the two log modes.
+        if select(2, GetBuildInfo()) == "8606" then
+            local waitForGuildBank = CreateFrame("Frame")
+            waitForGuildBank:RegisterEvent("ADDON_LOADED")
+            waitForGuildBank:SetScript("OnEvent", function(self, _, name)
+                if name ~= "Blizzard_GuildBankUI" or not GuildBankFrame_OnEvent then return end
+                local stockEvent = GuildBankFrame_OnEvent
+                function GuildBankFrame_OnEvent(event, ...)
+                    if event == "GUILDBANKLOG_UPDATE" then
+                        local mode = GuildBankFrame.mode
+                        if mode ~= "log" and mode ~= "moneylog" then return end
+                    end
+                    return stockEvent(event, ...)
+                end
+                self:UnregisterEvent("ADDON_LOADED")
+            end)
+        end
+
+        -- Deviation: drops a channel notice the stock strings have no line for. The stock handler
+        -- formats `CHAT_<token>_NOTICE` unchecked (ChatFrame.lua:2792-2802), so such a notice
+        -- raises "bad argument #1 to 'format'" and prints nothing; GlobalStrings.lua has no
+        -- CHAT_NOT_IN_LFG_NOTICE, and a server that restricts LookingForGroup sends NOT_IN_LFG at
+        -- every city entry. Nothing in the handler ahead of that line acts on such a notice, so
+        -- the window is left as the raise leaves it.
+        if ChatFrame_AddMessageEventFilter then
+            local isTbc = select(2, GetBuildInfo()) == "8606"
+            ChatFrame_AddMessageEventFilter("CHAT_MSG_CHANNEL_NOTICE", function(first, _, token)
+                -- The 8606 ChatFrame calls filters with only arg1.
+                if isTbc then token = first end
+                return type(token) ~= "string"
+                    or not (_G["CHAT_" .. token .. "_NOTICE_BN"] or _G["CHAT_" .. token .. "_NOTICE"])
+            end)
+        end
+    ]]></Script>
+</Ui>
