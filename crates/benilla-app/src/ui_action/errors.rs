@@ -218,7 +218,7 @@ impl Shown {
     /// message is an index, so it warns and falls back to a silent [`MsgKind::Error`]; the warning
     /// is the only check on keys the source walk for `ERR_` literals cannot see.
     pub(crate) fn keyed(key: &str, text: String) -> Self {
-        let record = benilla_ui::messages::by_key(key);
+        let record = benilla_ui::messages::for_build(key, crate::ui_script::is_tbc());
         if record.is_none() {
             warn!("message {key:?} is not a catalog row — surface and sound are a guess");
         }
@@ -244,8 +244,8 @@ impl Shown {
 /// The one sink for a resolved line (`0x5216f0`): its row's sound played, then shown on its [`MsgKind`]'s surface, a [`MsgKind::Chat`] line on its row's chat type (26 `CHAT_MSG_SKILL`, else `CHAT_MSG_SYSTEM`); `who` tags the debug line.
 pub(super) fn show_one(script: &mut UiScript, who: &str, Shown { record, kind, text }: Shown) {
     debug!("{who}: message ({kind:?}) {text:?}");
-    // The bag-full row (message 11) triggers its tutorial first (`0x52170c`).
-    if record.is_some_and(|r| r.id == 0xb) {
+    // The bag-full key triggers its tutorial first (`0x52170c`).
+    if record.is_some_and(|r| r.key == "ERR_BAG_FULL") {
         script.trigger_tutorial(crate::tutorial::id::BAG_FULL);
     }
     // The row's speech or kit plays in the display call, ahead of its event (`0x52172d`, `0x521765`).

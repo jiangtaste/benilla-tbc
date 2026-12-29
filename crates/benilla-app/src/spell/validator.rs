@@ -153,25 +153,14 @@ pub(super) fn cast_aura_refusal(
 /// `SpellMechanic.dbc` name.
 const REASON_PREVENTED_BY_MECHANIC: u8 = 0x8d;
 
-/// `SPELL_FAILED_NOT_HERE`, `_NO_MOUNTS_ALLOWED`, `_ONLY_INDOORS` and `_ONLY_OUTDOORS` in 3.3.5a's numbering, as the place legs pass them to the spell-failure display (`0x73a42c`).
-const REASON_NOT_HERE: u8 = 60;
-const REASON_NO_MOUNTS_ALLOWED: u8 = 83;
-const REASON_ONLY_INDOORS: u8 = 90;
-const REASON_ONLY_OUTDOORS: u8 = 93;
+/// Local checks already return UI reasons. Going through a wire enum here mixes builds.
+const REASON_NOT_HERE: u8 = 0x35;
+const REASON_NO_MOUNTS_ALLOWED: u8 = 0x4b;
+const REASON_ONLY_INDOORS: u8 = 0x52;
+const REASON_ONLY_OUTDOORS: u8 = 0x55;
 
-/// The cast attempt's place legs (`0x739650`, after the area leg): an indoors-only spell refuses
-/// outdoors (`ONLY_INDOORS`), an outdoors-only one indoors (`NO_MOUNTS_ALLOWED` for a spell that
-/// applies `SPELL_AURA_MOUNTED`, else `ONLY_OUTDOORS`), then a flyable-zone spell outside a
-/// flyable zone (`NOT_HERE`).
+/// Check indoor, outdoor, mount and flight restrictions before requesting a cast.
 pub(crate) fn cast_place_refusal(
-    spell: &SpellDisplay,
-    place: crate::spell::usable::UsablePlace,
-) -> Option<u8> {
-    place_refusal_wire(spell, place).map(benilla_protocol::messages::wotlk_cast_fail_shared)
-}
-
-/// [`cast_place_refusal`] in 3.3.5a's numbering.
-fn place_refusal_wire(
     spell: &SpellDisplay,
     place: crate::spell::usable::UsablePlace,
 ) -> Option<u8> {

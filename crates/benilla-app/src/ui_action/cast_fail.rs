@@ -21,9 +21,8 @@ use benilla_formats::{
 
 use super::Caster;
 
-/// A shared reason to its `SPELL_FAILED_*` GlobalStrings key: 1.12.1's numbering, then the reasons
-/// only 3.3.5a has. A 3.3.5a wire reason reaches this numbering through
-/// `benilla_protocol::messages::wotlk_cast_fail_shared`.
+/// Display keys by shared reason. Incoming 8606 reasons go through
+/// `benilla_protocol::messages::tbc_cast_fail_shared` once at decode time.
 pub(crate) const CAST_FAIL_KEYS: [&str; 193] = [
     "SPELL_FAILED_AFFECTING_COMBAT",             // 0x00
     "SPELL_FAILED_ALREADY_AT_FULL_HEALTH",       // 0x01
@@ -636,6 +635,23 @@ fn strip_tokens(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_tbc_spell_failure_reaches_the_8606_key() {
+        use benilla_protocol::messages::{tbc_cast_fail_shared, TBC_CAST_FAIL_KEYS};
+        for (wire, key) in TBC_CAST_FAIL_KEYS.iter().enumerate() {
+            let shared = tbc_cast_fail_shared(wire as u8);
+            assert_eq!(
+                CAST_FAIL_KEYS[usize::from(shared)],
+                *key,
+                "wire reason {wire:#x}"
+            );
+        }
+        assert_eq!(
+            CAST_FAIL_KEYS[usize::from(tbc_cast_fail_shared(0xff))],
+            "SPELL_FAILED_UNKNOWN"
+        );
+    }
 
     /// Every 12340 wire reason, through the shared numbering, shows the key the reference's
     /// switch `0x7fcca0` names for it.

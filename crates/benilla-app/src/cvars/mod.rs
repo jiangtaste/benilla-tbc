@@ -35,12 +35,12 @@ mod camera_tuning;
 mod stock_census_tests;
 mod table;
 pub(crate) mod wtf;
-#[cfg(test)]
-use table::Reference;
 pub(crate) use table::Scope;
 #[cfg(test)]
 pub(crate) use table::REGISTERED_MAC;
-pub(crate) use table::{registered_pairs, registered_rows, REGISTERED};
+pub(crate) use table::{registered_pairs, REGISTERED};
+#[cfg(test)]
+use table::{registered_rows, Reference};
 
 // ─── The registry ────────────────────────────────────────────────────────────────────────────
 
@@ -186,17 +186,7 @@ impl Cvars {
             seeded: HashSet::new(),
             dirty: false,
         };
-        let extra = if tbc { table::REGISTERED_TBC } else { &[] };
-        for r in registered_rows().chain(extra) {
-            // 8606 exposes a single creation toggle per side, including totems.
-            let name = match (tbc, r.name) {
-                (true, "autoLootDefault") => "autoLootCorpse",
-                (true, "UnitNameEnemyGuardianName") => "UnitNameEnemyCreationName",
-                (true, "UnitNameFriendlyGuardianName") => "UnitNameFriendlyCreationName",
-                (true, "UnitNameNonCombatCreatureName") => "UnitNameCompanionName",
-                (true, "UnitNameEnemyTotemName" | "UnitNameFriendlyTotemName") => continue,
-                _ => r.name,
-            };
+        for (name, r) in table::rows_for_build(tbc) {
             // Missing 8606 settings boot with lag reduction off and no explicit mode.
             // Omitting the reference defaults (1 and 1024x768) loses a player choice.
             let archive_default = if tbc && matches!(name, "gxFixLag" | "gxResolution") {
@@ -800,8 +790,8 @@ fn session_values(world: &World) -> Vec<(&'static str, Option<String>)> {
         let v = world.get_resource::<crate::world_backdrop::RenderScale>();
         out.push(("renderScale", v.map(|r| r.0.to_string())));
     }
-    // `$WOW_HOST` is the session's realmlist, which a test run must never write into the file.
-    if set("WOW_HOST") {
+    // Keep the launcher's loopback address and tunnel overrides out of saved settings.
+    if set("WOW_HOST") || world.contains_resource::<crate::net::io::LocalTbcLogin>() {
         let v = world.get_resource::<crate::realmlist::Realmlist>();
         out.push((
             crate::realmlist::CVAR_REALMLIST,
@@ -932,10 +922,14 @@ fn stored_config() -> StoredConfig {
 /// (`0x6b0bf0`).
 fn startup_extras(install: bool) -> Vec<(String, String)> {
     let mut files = crate::local_state::run_once_files();
-    if let Some(data) = install.then(benilla_formats::wow_data).flatten() {
-        if let Ok(locale) = benilla_formats::data_locale(&data) {
-            files.push(data.join(locale).join("realmlist.wtf"));
-        }
+    if install {
+        let folder = crate::ui_script::mounted_tbc_data()
+            .map(|(data, locale)| data.join(locale))
+            .or_else(|| {
+                let data = benilla_formats::wow_data()?;
+                Some(data.join(benilla_formats::data_locale(&data).ok()?))
+            });
+        files.extend(folder.map(|dir| dir.join("realmlist.wtf")));
     }
     files.extend(crate::local_state::client_root().map(|r| r.join("realmlist.wtf")));
     files

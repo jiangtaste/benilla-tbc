@@ -294,3 +294,42 @@ fn the_registry_names_every_table_a_loader_reads() {
         "loaders read tables unregistered for their build: {missing:?}"
     );
 }
+
+/// These 8606 tables have different widths or no equivalent in later installs.
+#[test]
+fn tbc_registry_tracks_8606_layouts_independently() {
+    let mut widths = BTreeMap::new();
+    for row in include_str!("../../../reference/8606/dbc.tsv")
+        .lines()
+        .skip(1)
+    {
+        let mut cells = row.split('\t');
+        let table = cells.next().unwrap().to_ascii_lowercase();
+        let columns: usize = cells.next().unwrap().parse().unwrap();
+        let size: usize = cells.next().unwrap().parse().unwrap();
+        assert!(cells.next().is_none());
+        assert!(widths.insert(table, (columns, size)).is_none());
+    }
+    assert_eq!(widths.len(), 185);
+    for table in TBC_SCHEMAS {
+        assert!(widths.contains_key(&table.to_ascii_lowercase()), "{table}");
+    }
+    for (name, columns) in [
+        ("LFGDungeons", 24),
+        ("LiquidType", 4),
+        ("PetLoyalty", 18),
+        ("PetPersonality", 27),
+        ("ItemRandomSuffix", 25),
+        ("Spell", 216),
+        ("Map", 125),
+    ] {
+        assert_eq!(
+            widths[&name.to_ascii_lowercase()],
+            (columns, columns * 4),
+            "{name}"
+        );
+    }
+    for name in ["achievement", "glyphproperties", "vehicle", "currencytypes"] {
+        assert!(!widths.contains_key(name));
+    }
+}

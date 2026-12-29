@@ -1,5 +1,5 @@
-//! The 1.12.1 world opcode numbers (vmangos `Opcodes_1_12_1.h`). A client packet's header holds
-//! the opcode in 4 bytes, but every value fits `u16`; the senders widen it.
+//! World opcodes shared by the engine. Build 8606 uses the `_TBC` value when an ID
+//! changed between builds. The diagnostic table lives in [`crate::tbc::opcode_name`].
 
 pub const SMSG_CHAR_CREATE: u16 = 0x003A;
 pub const SMSG_CHAR_ENUM: u16 = 0x003B;
@@ -590,7 +590,7 @@ pub const SMSG_SPLINE_SET_SWIM_SPEED: u16 = 0x0300; // 768
 pub const SMSG_SPLINE_SET_WALK_SPEED: u16 = 0x0301; // 769
 pub const SMSG_SPLINE_SET_SWIM_BACK_SPEED: u16 = 0x0302; // 770
 pub const SMSG_SPLINE_SET_TURN_RATE: u16 = 0x0303; // 771
-/// 3.3.5a only, as the two below (`0x741bc0`).
+/// Flight speed updates for airborne units, including build 8606.
 pub const SMSG_SPLINE_SET_FLIGHT_SPEED: u16 = 0x0385; // 901
 pub const SMSG_SPLINE_SET_FLIGHT_BACK_SPEED: u16 = 0x0386; // 902
 pub const SMSG_SPLINE_SET_PITCH_RATE: u16 = 0x045E; // 1118
@@ -611,7 +611,10 @@ pub const SMSG_SPLINE_MOVE_STOP_SWIM: u16 = 0x030C; // 780
 pub const SMSG_SPLINE_MOVE_SET_RUN_MODE: u16 = 0x030D; // 781
 pub const SMSG_SPLINE_MOVE_SET_WALK_MODE: u16 = 0x030E; // 782
 pub const SMSG_SPLINE_MOVE_ROOT: u16 = 0x031A; // 794
-/// 3.3.5a only: flight started or ended on a unit we do not control (`0x741c30`).
+/// Build 8606 sends a packed unit GUID. The next ID, 0x423, cancels a summon.
+pub const SMSG_SPLINE_MOVE_SET_FLYING_TBC: u16 = 0x0421;
+pub const SMSG_SPLINE_MOVE_UNSET_FLYING_TBC: u16 = 0x0422;
+/// Legacy session values for observers of a unit's flight mode.
 pub const SMSG_SPLINE_MOVE_SET_FLYING: u16 = 0x0422; // 1058
 pub const SMSG_SPLINE_MOVE_UNSET_FLYING: u16 = 0x0423; // 1059
 /// 3.3.5a only: gravity off or on for a unit we do not control (`0x741c30`).
@@ -666,12 +669,10 @@ pub const MSG_MOVE_WORLDPORT_ACK: u16 = 0x00DC; // 220
 pub const MSG_MOVE_SET_FACING: u16 = 0x00DA; // 218
 pub const MSG_MOVE_SET_PITCH: u16 = 0x00DB; // 219
 pub const MSG_MOVE_HEARTBEAT: u16 = 0x00EE; // 238
-/// 3.3.5a only: the vertical channel's three verbs, sent by the move-command executor `0x6ef860`
-/// (cases 6, 7 and 8) and relayed through the shared move handler.
+/// Vertical flight or swim movement, relayed with the mover's pose.
 pub const MSG_MOVE_START_ASCEND: u16 = 0x0359; // 857
-/// 3.3.5a only: the one stop for either direction (`0x989940` clears both bits).
+/// Both directions use the same stop opcode.
 pub const MSG_MOVE_STOP_ASCEND: u16 = 0x035A; // 858
-/// 3.3.5a only.
 pub const MSG_MOVE_START_DESCEND: u16 = 0x03A7; // 935
 
 pub const CMSG_GOSSIP_HELLO: u16 = 0x017B; // 379
@@ -1178,7 +1179,7 @@ pub const MSG_MOVE_UNROOT: u16 = 0x00ED; // 237
 pub const MSG_MOVE_HOVER: u16 = 0x00F7; // 247
 pub const MSG_MOVE_FEATHER_FALL: u16 = 0x02B0; // 688
 pub const MSG_MOVE_WATER_WALK: u16 = 0x02B1; // 689
-/// 3.3.5a only: another unit's can-fly change, the relay shape (`0x741b60`).
+/// Another unit's permission to fly, with its full movement state.
 pub const MSG_MOVE_UPDATE_CAN_FLY: u16 = 0x03AD; // 941
 /// 3.3.5a only: another unit's swim-to-fly bit, the relay shape (`0x741b60`, arm `0x740fe8`).
 pub const MSG_MOVE_UPDATE_CAN_TRANSITION_BETWEEN_SWIM_AND_FLY: u16 = 0x034A; // 842

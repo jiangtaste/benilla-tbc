@@ -24,8 +24,7 @@ fn main() -> anyhow::Result<()> {
     let z: f32 = args.next().ok_or_else(usage)?.parse()?;
     let filter = args.next().unwrap_or_default().to_lowercase();
 
-    let data = benilla_formats::wow_data().expect("no WoW install found (set $WOW_DATA)");
-    let mut chain = benilla_formats::open_chain(&data)?;
+    let mut chain = benilla_formats::Chain::open_tbc_data(None)?;
     let tiles = benilla_formats::MapTiles::load(&mut chain, &map)?;
     let pin = wow_to_bevy([x, y, z]);
     // Falling: WoW −Z, which `wow_to_bevy` carries to Bevy −Y.

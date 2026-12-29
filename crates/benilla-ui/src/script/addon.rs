@@ -49,11 +49,9 @@ pub struct AddOnInfo {
     /// `## Interface`'s leading integer, 0 when absent: what the version gate compares.
     pub interface: u32,
     /// Left out of the Lua index: `[rec+0x29]`, set by the reference for a `SMSG_ADDON_INFO` status
-    /// of 2 and otherwise only zeroed, so an addon the reply skips stays visible. A retail server
-    /// answers 2 for all twelve `Blizzard_*` addons.
+    /// of 2. A local TBC session hides the built-in chain entries when there is no reply.
     pub hidden: bool,
-    /// The files live in the patch chain, not the AddOns folder: Blizzard's twelve LoadOnDemand
-    /// addons, read at `Interface/AddOns/<Name>/<file>` and loaded as a player's addon is.
+    /// The files live in the patch chain at `Interface/AddOns/<Name>/<file>`.
     pub chain: bool,
 }
 
@@ -144,18 +142,21 @@ fn addon_key(lua: &Lua, model: &Model, key: &Value, usage: &'static str) -> mlua
     }
 }
 
-/// Rebuild the Lua index array as the addon-info reply's handler does in its tail, the array's only
-/// builder: hidden records dropped, the rest sorted case-insensitively by `## Title`, else folder
-/// name. Empty until the server replies. The reference's `qsort` is unstable, which a stable sort
-/// refines.
-fn rebuild_index(model: &mut Model) {
-    let Some(hidden) = model.addon_info_hidden.as_ref() else {
-        model.addon_index = Vec::new(); // no reply yet, as in the reference
+/// The 8606 local session has no addon-info reply. Expose loose addons immediately and keep
+/// built-in chain entries addressable by name. An explicit server list always takes priority.
+fn rebuild_index(model: &mut Model, tbc: bool) {
+    if let Some(hidden) = model.addon_info_hidden.as_ref() {
+        let hidden: std::collections::HashSet<&str> = hidden.iter().map(String::as_str).collect();
+        for a in &mut model.addons {
+            a.hidden = hidden.contains(a.name.to_ascii_lowercase().as_str());
+        }
+    } else if tbc {
+        for a in &mut model.addons {
+            a.hidden = a.chain;
+        }
+    } else {
+        model.addon_index.clear();
         return;
-    };
-    let hidden: std::collections::HashSet<&str> = hidden.iter().map(String::as_str).collect();
-    for a in &mut model.addons {
-        a.hidden = hidden.contains(a.name.to_ascii_lowercase().as_str());
     }
     let mut index: Vec<usize> = (0..model.addons.len())
         .filter(|&i| !model.addons[i].hidden)
@@ -1020,23 +1021,23 @@ impl super::UiScript {
         for a in &mut addons {
             a.saved_enabled = a.enabled;
         }
+        let tbc = self.lua().app_data_ref::<super::TbcClient>().is_some();
         let mut model = self.model_mut();
         model.addons = addons;
         model.addons_root = root;
         model.addons_saved_account = saved_account;
         model.addons_saved_character = saved_character;
-        // The reference builds the array when the server's reply lands, before world entry, so
-        // the rebuild runs here; with no reply the array stays empty, as there.
-        rebuild_index(&mut model);
+        rebuild_index(&mut model, tbc);
     }
 
     /// Record the `SMSG_ADDON_INFO` (`0x2ef`) verdict, the addons answered status 2; the caller
     /// pairs the nameless records with `CMSG_AUTH_SESSION`'s order. An empty slice is a reply that
     /// hid nothing, unlike no call at all.
     pub fn note_addon_info_reply(&mut self, hidden: &[String]) {
+        let tbc = self.lua().app_data_ref::<super::TbcClient>().is_some();
         let mut model = self.model_mut();
         model.addon_info_hidden = Some(hidden.iter().map(|n| n.to_ascii_lowercase()).collect());
-        rebuild_index(&mut model);
+        rebuild_index(&mut model, tbc);
     }
 
     /// Run `f`, a third-party addon's load at the startup walk, with its objects tagged for it.

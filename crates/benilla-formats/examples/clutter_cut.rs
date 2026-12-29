@@ -29,8 +29,7 @@ fn blp_header(bytes: &[u8]) -> Option<(u8, u8, u8, u8)> {
 
 fn main() -> anyhow::Result<()> {
     let want = std::env::args().nth(1).unwrap_or_default().to_uppercase();
-    let data = benilla_formats::wow_data().expect("no WoW install found (set $WOW_DATA)");
-    let mut chain = benilla_formats::open_chain(&data)?;
+    let mut chain = benilla_formats::Chain::open_tbc_data(None)?;
     let catalog = benilla_formats::load_ground_effect_catalog(&mut chain)?;
 
     let mut models: BTreeSet<String> = BTreeSet::new();

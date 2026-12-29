@@ -96,8 +96,7 @@ fn main() -> anyhow::Result<()> {
     let half: f32 = args.get(3).map_or(90.0, |s| s.parse().unwrap());
     let out = std::env::var("MM_OUT").unwrap_or_else(|_| ".".into());
 
-    let data = benilla_formats::wow_data().expect("no WoW install");
-    let mut chain = benilla_formats::open_chain(&data)?;
+    let mut chain = benilla_formats::Chain::open_tbc_data(None)?;
     let trs = benilla_formats::load_minimap_translate(&mut chain)?;
 
     // The WMO placement in this ADT whose origin is nearest the pin.

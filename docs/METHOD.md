@@ -8,8 +8,10 @@
 
 ```sh
 cargo test --locked -p benilla-formats --lib tbc
-cargo test --locked -p benilla-formats --test dbc_coverage
+cargo test --locked -p benilla-formats --test dbc_coverage --test tbc_tools
 cargo test --locked -p benilla-protocol --lib tbc
+cargo test --locked -p benilla-app --lib endpoint_tests
+python3 -B scripts/gen-message-catalog.py --check
 ```
 
 ## 简体中文数据测试
@@ -23,8 +25,12 @@ cargo test --locked -p benilla-protocol --lib tbc
   export BENILLA_TBC_LOCAL_DATA="/path/to/TBC/Data"
   export BENILLA_TBC_LOCALE=zhCN
   cargo run --locked -p benilla-formats --example which_archive
+  cargo run --locked -p benilla-formats --example tbc_inventory -- --check
   cargo test --locked -p benilla-formats --test tbc_assets
   cargo test --locked -p benilla-formats --lib tbc -- --include-ignored
+  cargo test --locked -p benilla-app --lib tbc -- --include-ignored
+  cargo test --locked -p benilla-app --test message_keys tbc -- --ignored
+  cargo test --locked -p benilla-app --example addon_harness mounted_tbc_surface -- --ignored
 )
 ```
 
@@ -41,4 +47,4 @@ cargo test --locked -p benilla-protocol --lib tbc
 | 打开地图、背包和技能窗口 | 所在区域、物品图标和技能文字可见，关闭窗口后仍可操作 |
 | 退出角色并重新进入 | 返回角色列表，无异常断开或崩溃 |
 
-自动登录可能创建角色。隔离测试工具 `scripts/qa-macos.py play` 要求 `BENILLA_TBC_AUTH_PORT=23724`，并将两种登录方式都指向 `127.0.0.1:23724`。正常登录请使用首页命令。记录实际执行的步骤，未运行的项目标为未验证。
+macOS 隔离测试工具 `scripts/qa-macos.py play` 会忽略继承的 `WOW_HOST`。手动登录默认使用标准端口。自动登录可能创建角色，因此使用此工具自动登录时须显式设置 `BENILLA_TBC_AUTH_PORT`，指向专用测试服。请记录实测步骤和未验证的项目。

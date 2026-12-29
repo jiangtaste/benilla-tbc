@@ -1,15 +1,15 @@
 //! `WMOAreaTable.dbc`, a WMO interior's audio identity per building and per group; the Northshire
 //! Abbey chant is its whole-WMO row's `ZoneIntroMusicTable` 221. Rows key on the root's
 //! `MOHD.wmoID`, the placement's `MODF.nameSet` and each group's `MOGP.uniqueID` (`+0x38`), with
-//! `WMOGroupID` `-1` for the whole-WMO row; the enUS `AreaName` is column 11 of 28 (sixteen locales
-//! and a mask in 12340).
+//! `WMOGroupID` `-1` for the whole-WMO row. The sixteen localized names occupy
+//! columns 11 through 26, followed by the locale mask.
 
 use std::collections::HashMap;
 
 use anyhow::{Context, Result};
 use benilla_dbc::{FieldType, Schema, SchemaField};
 
-use crate::dbc::{parse, str_at, u32_at};
+use crate::dbc::{localized_str, parse, u32_at};
 use crate::Chain;
 
 /// One `WMOAreaTable` row's audio fields, `0` for none or inherit.
@@ -32,7 +32,7 @@ pub struct WmoArea {
     /// The `AreaTable.dbc` area this group counts as (0 = none), read by the area resolver when the
     /// down-ray keeps the WMO over the terrain: Ironforge reports its own area.
     pub area_table_id: u32,
-    /// The interior's enUS display name, empty for an unnamed row.
+    /// The interior's localized display name, empty for an unnamed row.
     pub name: String,
 }
 
@@ -128,10 +128,8 @@ pub(crate) fn schema() -> Schema {
     ] {
         s.add_field(SchemaField::new(name, FieldType::UInt32));
     }
-    s.add_field(SchemaField::new("AreaName", FieldType::String));
-    for i in 12..28 {
-        s.add_field(SchemaField::new(format!("_pad{i}"), FieldType::UInt32));
-    }
+    s.add_field(SchemaField::new_array("AreaName", FieldType::String, 16));
+    s.add_field(SchemaField::new("AreaNameFlags", FieldType::UInt32));
     s
 }
 
@@ -155,7 +153,7 @@ pub fn load_wmo_area_catalog(chain: &mut Chain) -> Result<WmoAreaCatalog> {
             intro_sound: u32_at(r, 8).unwrap_or(0),
             flags: u32_at(r, 9).unwrap_or(0),
             area_table_id: u32_at(r, 10).unwrap_or(0),
-            name: str_at(&rs, r, 11).unwrap_or_default(),
+            name: localized_str(chain, &rs, r, 11).unwrap_or_default(),
         };
         if group == u32::MAX {
             defaults.insert((wmo_id, name_set), area);

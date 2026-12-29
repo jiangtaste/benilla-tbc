@@ -1,4 +1,4 @@
-//! `Package.dbc`: the send tab's gift packages, 12 columns of `0x30` bytes (the loader's checks).
+//! `Package.dbc`: the send tab's gift packages, 20 columns per row.
 //! The reference keeps the rows in file order and indexes them by position: `GetPackageInfo` reads
 //! the icon at `+4`, the cost at `+8` and the localized name at `+0xc`, `SelectPackage` stores the
 //! id at `+0`. 1.12 ships one row, "Test Package".
@@ -7,7 +7,7 @@ use anyhow::{Context, Result};
 use benilla_dbc::{FieldType, Schema, SchemaField};
 
 use crate::chain::Chain;
-use crate::dbc::{parse, str_at, u32_at};
+use crate::dbc::{localized_str, parse, str_at, u32_at};
 
 const PACKAGE: &str = "DBFilesClient\\Package.dbc";
 
@@ -23,14 +23,14 @@ pub struct PackageRow {
     pub icon: String,
     /// Copper, read as a signed dword (`fild`).
     pub cost: i32,
-    /// The enUS name.
+    /// The name in the active locale.
     pub name: String,
 }
 
 pub(crate) fn schema() -> Schema {
     let mut s = Schema::new("Package");
     for i in 0..PACKAGE_FIELDS {
-        let ty = if i == 1 || i == 3 {
+        let ty = if i == 1 || (3..19).contains(&i) {
             FieldType::String
         } else {
             FieldType::UInt32
@@ -52,7 +52,7 @@ pub fn load_packages(chain: &mut Chain) -> Result<Vec<PackageRow>> {
                 id: u32_at(r, 0)?,
                 icon: str_at(&set, r, 1).unwrap_or_default(),
                 cost: u32_at(r, 2)? as i32,
-                name: str_at(&set, r, 3).unwrap_or_default(),
+                name: localized_str(chain, &set, r, 3).unwrap_or_default(),
             })
         })
         .collect())

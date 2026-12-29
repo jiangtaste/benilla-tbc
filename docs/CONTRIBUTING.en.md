@@ -20,10 +20,15 @@ Run these checks from the repository root. They need no game data or server.
 ```sh
 cargo fmt --all -- --check
 cargo check --locked -p benilla --bin benilla
+python3 -B scripts/gen-message-catalog.py --check
 python3 -B scripts/test_qa_macos.py
 ```
 
 For asset, protocol or interface changes, follow the relevant steps in the [test checklist](METHOD.en.md). Include the commit, macOS version, chip, locale, reproduction steps and observed result in a bug report. Remove account names, character names and local paths from logs.
+
+## Data for build 8606
+
+[Reference tables](../reference/README.md) contain DBC layouts and message identifiers. Resource tools use `BENILLA_TBC_LOCAL_DATA` and `BENILLA_TBC_LOCALE`. The archive tools `mpqx` and `benilla-extract` require `--legacy` for the older layout. With 8606 data mounted, `cargo run --locked -p benilla-app --example addon_harness -- --surface` inspects the TBC Lua environment. Query caches stay in memory for the session.
 
 ## Disk usage
 

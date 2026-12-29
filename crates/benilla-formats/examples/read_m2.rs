@@ -6,8 +6,7 @@ fn main() -> anyhow::Result<()> {
     let path = std::env::args()
         .nth(1)
         .ok_or_else(|| anyhow::anyhow!("usage: read_m2 <m2 path>"))?;
-    let data = benilla_formats::wow_data().expect("no WoW install found (set $WOW_DATA)");
-    let chain = benilla_formats::open_chain(&data)?;
+    let chain = benilla_formats::Chain::open_tbc_data(None)?;
     let version = benilla_formats::md20_version(&chain.read(&path)?);
     let bytes = benilla_formats::read_m2(&chain, &path)?;
     println!("{path}: MD20 {version:?}, {} bytes", bytes.bytes().len());

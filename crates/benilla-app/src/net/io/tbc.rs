@@ -1,6 +1,7 @@
 //! Local 8606 login, realm selection and character selection under the stock glue.
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::num::NonZeroU16;
 use std::sync::Mutex;
 
 use anyhow::{Context, Result};
@@ -14,36 +15,107 @@ use super::{
     SessionEvent, REALM_REFRESH_TIMEOUT, WORLD_EPOCH,
 };
 
-#[derive(Resource)]
-pub(crate) struct LocalTbcLogin;
+/// Resolve both endpoints once per launch, before either login path sends credentials.
+#[derive(Resource, Clone, Copy)]
+pub(crate) struct LocalTbcLogin {
+    pub(crate) auth: SocketAddr,
+    world_port: Option<NonZeroU16>,
+}
 
-fn loopback(address: &str) -> Result<SocketAddr> {
+fn port(name: &str, value: Option<&str>) -> Result<Option<NonZeroU16>> {
+    value
+        .map(|raw| {
+            anyhow::ensure!(
+                !raw.is_empty() && raw.bytes().all(|b| b.is_ascii_digit()),
+                "{name} must be a decimal port"
+            );
+            raw.parse::<NonZeroU16>()
+                .with_context(|| format!("{name} must be in 1..=65535"))
+        })
+        .transpose()
+}
+
+fn loopback(address: &str, default: u16) -> Result<SocketAddr> {
     let address = address
         .parse::<SocketAddr>()
-        .context("the 8606 test realm requires a numeric loopback address with a port")?;
+        .or_else(|_| {
+            address
+                .parse::<IpAddr>()
+                .map(|ip| SocketAddr::new(ip, default))
+        })
+        .context("8606 requires a numeric loopback address with an optional port")?;
     anyhow::ensure!(
-        address.ip().is_loopback(),
-        "the 8606 test realm requires a loopback address"
+        address.ip().is_loopback() && address.port() != 0,
+        "8606 requires a loopback address and a nonzero port"
     );
     Ok(address)
 }
 
-pub(crate) fn local_tbc_world(
-    realm: &RealmInfo,
-    user: &str,
-    key: &[u8; 40],
-) -> Result<TbcWorldEntry> {
-    let addons = [benilla_protocol::messages::SecureAddon {
-        name: "BenillaLocal",
-        flags: 0,
-        modulus_crc: 0,
-        url_crc: 0,
-    }];
-    TbcWorldEntry::authenticate(loopback(&realm.address)?, user, key, &addons)
+impl LocalTbcLogin {
+    pub(crate) fn from_env() -> Result<Self> {
+        fn optional(key: &str) -> Result<Option<String>> {
+            std::env::var_os(key)
+                .map(|value| {
+                    value
+                        .into_string()
+                        .map_err(|_| anyhow::anyhow!("invalid {key}"))
+                })
+                .transpose()
+        }
+        Self::resolve(
+            optional("WOW_HOST")?.as_deref(),
+            optional("BENILLA_TBC_AUTH_PORT")?.as_deref(),
+            optional("BENILLA_TBC_WORLD_PORT")?.as_deref(),
+        )
+    }
+
+    fn resolve(
+        host: Option<&str>,
+        auth_port: Option<&str>,
+        world_port: Option<&str>,
+    ) -> Result<Self> {
+        let auth = match port("BENILLA_TBC_AUTH_PORT", auth_port)? {
+            Some(port) => SocketAddr::from((Ipv4Addr::LOCALHOST, port.get())),
+            None => match host.filter(|s| !s.trim().is_empty()) {
+                Some(host) => {
+                    loopback(host, benilla_protocol::AUTH_PORT).context("invalid WOW_HOST")?
+                }
+                None => SocketAddr::from((Ipv4Addr::LOCALHOST, benilla_protocol::AUTH_PORT)),
+            },
+        };
+        Ok(Self {
+            auth,
+            world_port: port("BENILLA_TBC_WORLD_PORT", world_port)?,
+        })
+    }
+
+    fn world_address(self, advertised: &str) -> Result<SocketAddr> {
+        // A tunnel may remap the port. Always validate the realm's original address first.
+        let mut address = loopback(advertised, benilla_protocol::WORLD_PORT)?;
+        if let Some(port) = self.world_port {
+            address.set_port(port.get());
+        }
+        Ok(address)
+    }
+
+    pub(crate) fn world(
+        self,
+        realm: &RealmInfo,
+        user: &str,
+        key: &[u8; 40],
+    ) -> Result<TbcWorldEntry> {
+        let addons = [benilla_protocol::messages::SecureAddon {
+            name: "BenillaLocal",
+            flags: 0,
+            modulus_crc: 0,
+            url_crc: 0,
+        }];
+        TbcWorldEntry::authenticate(self.world_address(&realm.address)?, user, key, &addons)
+    }
 }
 
 fn authenticate(request: &LoginRequest) -> Result<Logon> {
-    let address = loopback(&request.host)?;
+    let address = loopback(&request.host, benilla_protocol::AUTH_PORT)?;
     let locale = benilla_formats::packed_locale(&benilla_formats::client_locale().folder);
     benilla_protocol::logon_tbc(
         &address.to_string(),
@@ -84,6 +156,7 @@ fn refresh(logon: &mut Logon, request: &LoginRequest, events: &Sender<SessionEve
 }
 
 pub(super) fn run(
+    login: LocalTbcLogin,
     parks: Parks,
     events: Sender<SessionEvent>,
     commands: Receiver<ClientCommand>,
@@ -131,7 +204,7 @@ pub(super) fn run(
             if canceled(generation) {
                 continue;
             }
-            let mut session = match local_tbc_world(&realm, &request.user, &logon.session_key) {
+            let mut session = match login.world(&realm, &request.user, &logon.session_key) {
                 Ok(session) => session,
                 Err(err) => {
                     if !canceled(generation) {
@@ -189,9 +262,8 @@ pub(super) fn run(
                             commands.clone(),
                             &ping_clock,
                         )
-                        .and_then(|()| {
-                            local_tbc_world(&realm, &request.user, &park.logon.session_key)
-                        }) {
+                        .and_then(|()| login.world(&realm, &request.user, &park.logon.session_key))
+                        {
                             Ok(new) => session = new,
                             Err(err) => {
                                 let _ = events.send(SessionEvent::Disconnected {
@@ -320,6 +392,57 @@ impl RosterPark<'_> {
             }
             self.events
                 .send(SessionEvent::CharActionResult { action, code })?;
+        }
+    }
+}
+
+#[cfg(test)]
+mod endpoint_tests {
+    use super::*;
+
+    #[test]
+    fn standard_ports_and_realm_advertisements() {
+        let login = LocalTbcLogin::resolve(None, None, None).unwrap();
+        assert_eq!(login.auth.to_string(), "127.0.0.1:3724");
+        assert_eq!(login.world_address("127.0.0.1").unwrap().port(), 8085);
+        assert_eq!(
+            login.world_address("127.0.0.1:41003").unwrap().port(),
+            41003
+        );
+        let host = LocalTbcLogin::resolve(Some("[::1]:41004"), None, None).unwrap();
+        assert_eq!(host.auth.to_string(), "[::1]:41004");
+    }
+
+    #[test]
+    fn tunnel_overrides_are_independent_and_session_scoped() {
+        let login =
+            LocalTbcLogin::resolve(Some("127.0.0.1:41003"), Some("41001"), Some("41002")).unwrap();
+        assert_eq!(login.auth.to_string(), "127.0.0.1:41001");
+        assert_eq!(
+            login.world_address("[::1]:41004").unwrap().to_string(),
+            "[::1]:41002"
+        );
+        let mut list = crate::realmlist::Realmlist::pinned(login.auth.to_string());
+        list.set("127.0.0.1:41005");
+        assert_eq!(list.address(), "127.0.0.1:41001");
+    }
+
+    #[test]
+    fn invalid_tunnel_settings_never_fall_back_or_allow_remote_realms() {
+        for port in ["", "0", "65536", "-1", "+1", "x", " 42"] {
+            assert!(LocalTbcLogin::resolve(None, Some(port), None).is_err());
+            assert!(LocalTbcLogin::resolve(None, None, Some(port)).is_err());
+        }
+        let login = LocalTbcLogin::resolve(None, None, Some("41002")).unwrap();
+        for addr in [
+            "192.0.2.1",
+            "[2001:db8::1]:42",
+            "example.org:42",
+            "127.0.0.1:0",
+            "127.0.0.1:65536",
+        ] {
+            assert!(LocalTbcLogin::resolve(Some(addr), None, None).is_err());
+            assert!(login.world_address(addr).is_err());
         }
     }
 }

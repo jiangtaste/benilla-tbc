@@ -8,6 +8,7 @@ use std::io::{self, Read};
 
 use flate2::bufread::ZlibDecoder;
 
+use crate::messages::movement::{classic_flags_from_wire, wire_flag};
 use crate::messages::{opcode, JumpInfo, MonsterMoveFacing, RelayVerb, TransportPose};
 use crate::wire::{read_array, read_f32_le, read_packed_guid, read_u32_le, read_u64_le, read_u8};
 
@@ -221,7 +222,7 @@ fn read_motion(r: &mut &[u8], in_object: bool) -> io::Result<([f32; 4], UnitMoti
     let extra_flags = read_u8(r)?;
     let timestamp = read_u32_le(r)?;
     let position = floats(r)?;
-    let transport = (flags & 0x200 != 0)
+    let transport = (flags & wire_flag::ON_TRANSPORT != 0)
         .then(|| -> io::Result<_> {
             Ok(Transport {
                 guid: read_u64_le(r)?,
@@ -230,16 +231,18 @@ fn read_motion(r: &mut &[u8], in_object: bool) -> io::Result<([f32; 4], UnitMoti
             })
         })
         .transpose()?;
-    let pitch = (flags & 0x0220_0000 != 0)
+    let pitch = (flags & (wire_flag::SWIMMING | wire_flag::FLYING) != 0)
         .then(|| read_f32_le(r))
         .transpose()?;
     let fall_time = read_u32_le(r)?;
-    let jump = (flags & 0x1000 != 0).then(|| floats(r)).transpose()?;
-    let spline_elevation = (flags & 0x0400_0000 != 0)
+    let jump = (flags & wire_flag::FALLING != 0)
+        .then(|| floats(r))
+        .transpose()?;
+    let spline_elevation = (flags & wire_flag::SPLINE_ELEVATION != 0)
         .then(|| read_f32_le(r))
         .transpose()?;
     let speeds = if in_object { floats(r)? } else { [0.0; 8] };
-    let spline = (in_object && flags & 0x0800_0000 != 0)
+    let spline = (in_object && flags & wire_flag::SPLINE_ENABLED != 0)
         .then(|| read_spline(r))
         .transpose()?;
     Ok((
@@ -310,6 +313,21 @@ pub(crate) fn movement_relay(op: u16, mut body: &[u8]) -> io::Result<Option<crat
             | opcode::MSG_MOVE_START_TURN_LEFT
             | opcode::MSG_MOVE_START_TURN_RIGHT
             | opcode::MSG_MOVE_STOP_TURN
+            | opcode::MSG_MOVE_START_PITCH_UP
+            | opcode::MSG_MOVE_START_PITCH_DOWN
+            | opcode::MSG_MOVE_STOP_PITCH
+            | opcode::MSG_MOVE_SET_RUN_MODE
+            | opcode::MSG_MOVE_SET_WALK_MODE
+            | opcode::MSG_MOVE_START_ASCEND
+            | opcode::MSG_MOVE_STOP_ASCEND
+            | opcode::MSG_MOVE_START_DESCEND
+            | opcode::MSG_MOVE_TELEPORT
+            | opcode::MSG_MOVE_ROOT
+            | opcode::MSG_MOVE_UNROOT
+            | opcode::MSG_MOVE_HOVER
+            | opcode::MSG_MOVE_FEATHER_FALL
+            | opcode::MSG_MOVE_WATER_WALK
+            | opcode::MSG_MOVE_UPDATE_CAN_FLY
             | opcode::MSG_MOVE_JUMP
             | opcode::MSG_MOVE_FALL_LAND
             | opcode::MSG_MOVE_HEARTBEAT
@@ -329,7 +347,7 @@ pub(crate) fn movement_relay(op: u16, mut body: &[u8]) -> io::Result<Option<crat
         guid,
         position: [x, y, z],
         orientation,
-        flags: crate::messages::movement::classic_flags_from_wotlk(motion.flags),
+        flags: classic_flags_from_wire(motion.flags),
         pitch: motion.pitch.unwrap_or(0.0),
         time: motion.timestamp,
         verb: RelayVerb::of(op, 0),

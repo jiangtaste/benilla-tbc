@@ -160,9 +160,8 @@ fn read_len_string(r: &mut &[u8]) -> io::Result<String> {
     read_cstring(r)
 }
 
-/// 3.3.5a's own `ChatMsg` numbering of the inbound `u8 type` (AzerothCore `SharedDefines.h`
-/// `ChatMsg`, matching the outbound lanes the 12340 client's `SendChatMessage` table sends).
-pub mod wotlk_chat_type {
+/// The complete 8606 ChatMsg range (CMaNGOS TBC, SharedDefines.h).
+pub mod tbc_chat_type {
     pub const SYSTEM: u8 = 0x00;
     pub const SAY: u8 = 0x01;
     pub const PARTY: u8 = 0x02;
@@ -210,6 +209,11 @@ pub mod wotlk_chat_type {
     pub const BATTLEGROUND: u8 = 0x2C;
     pub const BATTLEGROUND_LEADER: u8 = 0x2D;
     pub const RESTRICTED: u8 = 0x2E;
+}
+
+/// Later clients extend the 8606 lanes without renumbering them.
+pub mod wotlk_chat_type {
+    pub use super::tbc_chat_type::*;
     pub const BATTLENET: u8 = 0x2F;
     pub const ACHIEVEMENT: u8 = 0x30;
     pub const GUILD_ACHIEVEMENT: u8 = 0x31;
@@ -218,12 +222,9 @@ pub mod wotlk_chat_type {
     pub const TARGETICONS: u8 = 0x34;
 }
 
-/// The shared [`ChatMessage::chat_type`] of a 3.3.5a type byte. `None` for a lane that fires no
-/// event a handler can hear: `BATTLENET` and `ARENA_POINTS` signal unnamed event ids 237 and 658
-/// (`0x9fbe80`, name "" at `0x608e1f`), and the Battle.net lanes from `0x35` need a presence a
-/// realm server never has.
-pub fn wotlk_chat_type_shared(wire: u8) -> Option<u8> {
-    use wotlk_chat_type as w;
+/// Translate a build 8606 type to the shared event lane. Reject later extensions.
+pub fn tbc_chat_type_shared(wire: u8) -> Option<u8> {
+    use tbc_chat_type as w;
     Some(match wire {
         w::SYSTEM => CHAT_MSG_SYSTEM,
         w::SAY => CHAT_MSG_SAY,
@@ -272,6 +273,15 @@ pub fn wotlk_chat_type_shared(wire: u8) -> Option<u8> {
         w::BATTLEGROUND => CHAT_MSG_BATTLEGROUND,
         w::BATTLEGROUND_LEADER => CHAT_MSG_BATTLEGROUND_LEADER,
         w::RESTRICTED => CHAT_MSG_RESTRICTED,
+        _ => return None,
+    })
+}
+
+/// Compatibility mapping for the extended chat types.
+pub fn wotlk_chat_type_shared(wire: u8) -> Option<u8> {
+    use wotlk_chat_type as w;
+    Some(match wire {
+        w::SYSTEM..=w::RESTRICTED => return tbc_chat_type_shared(wire),
         w::ACHIEVEMENT => CHAT_MSG_ACHIEVEMENT,
         w::GUILD_ACHIEVEMENT => CHAT_MSG_GUILD_ACHIEVEMENT,
         w::PARTY_LEADER => CHAT_MSG_PARTY_LEADER,
@@ -308,11 +318,17 @@ pub(crate) fn read_message_chat_tbc(r: &mut &[u8], gm: bool) -> io::Result<Optio
 }
 
 fn read_modern_message_chat(r: &mut &[u8], gm: bool, tbc: bool) -> io::Result<Option<ChatMessage>> {
-    use wotlk_chat_type as w;
+    use tbc_chat_type as w;
+    use wotlk_chat_type as legacy;
     let wire_type = read_u8(r)?;
-    if tbc && wire_type > w::RESTRICTED {
-        return Ok(None);
-    }
+    let shared = if tbc {
+        let Some(lane) = tbc_chat_type_shared(wire_type) else {
+            return Ok(None);
+        };
+        Some(lane)
+    } else {
+        wotlk_chat_type_shared(wire_type)
+    };
     let language = read_u32_le(r)?;
     let sender_guid = read_u64_le(r)?;
     let sender_word = read_u32_le(r)?;
@@ -328,7 +344,7 @@ fn read_modern_message_chat(r: &mut &[u8], gm: bool, tbc: bool) -> io::Result<Op
         | w::MONSTER_EMOTE
         | w::RAID_BOSS_EMOTE
         | w::RAID_BOSS_WHISPER
-        | w::BATTLENET => {
+        | legacy::BATTLENET => {
             sender_name = Some(read_len_string(r)?);
             target_guid = read_u64_le(r)?;
             if names_receiver(target_guid) {
@@ -348,7 +364,7 @@ fn read_modern_message_chat(r: &mut &[u8], gm: bool, tbc: bool) -> io::Result<Op
                 receiver_name = Some(read_len_string(r)?);
             }
         }
-        w::ACHIEVEMENT | w::GUILD_ACHIEVEMENT => {
+        legacy::ACHIEVEMENT | legacy::GUILD_ACHIEVEMENT => {
             target_guid = read_u64_le(r)?;
         }
         _ => {
@@ -366,15 +382,15 @@ fn read_modern_message_chat(r: &mut &[u8], gm: bool, tbc: bool) -> io::Result<Op
     if tbc && gm && sender_name.is_none() && !r.is_empty() {
         sender_name = Some(read_len_string(r)?);
     }
-    let achievement = if matches!(wire_type, w::ACHIEVEMENT | w::GUILD_ACHIEVEMENT) {
+    let achievement = if matches!(wire_type, legacy::ACHIEVEMENT | legacy::GUILD_ACHIEVEMENT) {
         read_u32_le(r)?
     } else {
         0
     };
     // A Battle.net addon line still reaches the add's addon branch (`0x509fd8`).
-    let addon_lane = (wire_type == w::BATTLENET && language == super::LANGUAGE_ADDON)
+    let addon_lane = (wire_type == legacy::BATTLENET && language == super::LANGUAGE_ADDON)
         .then_some(CHAT_MSG_BATTLENET);
-    let Some(chat_type) = wotlk_chat_type_shared(wire_type).or(addon_lane) else {
+    let Some(chat_type) = shared.or(addon_lane) else {
         return Ok(None);
     };
     Ok(Some(ChatMessage {
@@ -505,6 +521,23 @@ mod tests {
     }
 
     #[test]
+    fn tbc_chat_stops_at_restricted() {
+        for wire in 0..=0x2e {
+            let lane = tbc_chat_type_shared(wire).expect("valid 8606 chat type");
+            assert_eq!(wotlk_chat_type_shared(wire), Some(lane));
+        }
+        for wire in 0x2f..=u8::MAX {
+            assert_eq!(tbc_chat_type_shared(wire), None);
+            assert!(read_message_chat_tbc(&mut &[wire][..], false)
+                .unwrap()
+                .is_none());
+        }
+        assert_eq!(tbc_chat_type_shared(0x08), Some(CHAT_MSG_WHISPER));
+        assert_eq!(tbc_chat_type_shared(0x1a), Some(CHAT_MSG_SKILL));
+        assert_eq!(tbc_chat_type_shared(0x2e), Some(CHAT_MSG_RESTRICTED));
+    }
+
+    #[test]
     fn tbc_say_and_gm_echo_use_the_same_body_until_the_chat_tag() {
         let mut body = line(wotlk_chat_type::SAY);
         body.extend_from_slice(&0u64.to_le_bytes());
@@ -599,10 +632,10 @@ mod tests {
         body.extend_from_slice(&0x77u64.to_le_bytes());
         body.extend_from_slice(&0u32.to_le_bytes());
         body.extend_from_slice(&4u32.to_le_bytes());
-        body.extend_from_slice(b"Ann ");
+        body.extend_from_slice(b"Ann\0");
         body.extend_from_slice(&0x55u64.to_le_bytes());
         body.extend_from_slice(&3u32.to_le_bytes());
-        body.extend_from_slice(b"hi ");
+        body.extend_from_slice(b"hi\0");
         body.push(0);
         let msg = read_message_chat_wotlk(&mut body.as_slice(), false)
             .expect("parses")

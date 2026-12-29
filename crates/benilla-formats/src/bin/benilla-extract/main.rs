@@ -1,11 +1,10 @@
-//! `benilla-extract`: a CLI over the 1.12.1 (build 5875) MPQ patch chain, where later archives
-//! override earlier ones and names come from `patch.MPQ`'s `(listfile)`. This file holds the clap
-//! commands, their dispatch and the shared helpers; the subcommands live in modules by concern.
+//! Inspect a build 8606 archive chain or a single MPQ. The shared engine's older
+//! archive order is available only when explicitly requested.
 
 use std::path::PathBuf;
 
 use anyhow::{Context, Result};
-use benilla_formats::open_chain;
+use benilla_formats::Chain;
 use clap::{Parser, Subcommand};
 
 mod chaincensus;
@@ -19,7 +18,7 @@ mod shakecensus;
 mod spellvis;
 mod thudcensus;
 
-/// Read WoW 1.12.1 asset archives (MPQ).
+/// Inspect 2.4.3 (8606) archives. BENILLA_TBC_LOCALE selects the preferred locale.
 #[derive(Parser)]
 #[command(
     name = "benilla-extract",
@@ -28,7 +27,10 @@ mod thudcensus;
     allow_negative_numbers = true
 )]
 struct Cli {
-    /// A single `.MPQ` file, or a vanilla `Data` directory (opens the full patch chain).
+    /// Use the shared engine's build 12340 archive order for legacy fixtures.
+    #[arg(long)]
+    legacy: bool,
+    /// A single `.MPQ` file or the 2.4.3 `Data` directory.
     path: PathBuf,
     #[command(subcommand)]
     command: Command,
@@ -566,7 +568,11 @@ fn guild_emblem(v: Vec<i32>) -> Result<benilla_formats::GuildEmblem> {
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
-    let mut chain = open_chain(&cli.path)?;
+    let mut chain = if cli.legacy {
+        Chain::open(&cli.path)?
+    } else {
+        Chain::open_tbc_data(Some(&cli.path))?
+    };
 
     match cli.command {
         Command::List => {

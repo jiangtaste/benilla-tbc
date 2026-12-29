@@ -7,6 +7,14 @@
 
 use mlua::Lua;
 
+fn route(lua: &Lua, key: &str) -> Option<&'static crate::messages::MessageRecord> {
+    crate::messages::for_build(key, lua.app_data_ref::<super::TbcClient>().is_some())
+}
+
+fn kind(lua: &Lua, key: &str) -> crate::messages::MsgKind {
+    route(lua, key).map_or(crate::messages::MsgKind::Error, |r| r.kind)
+}
+
 /// Catalog id `0x7e`'s GlobalStrings key ("You can't do that when you're dead.").
 const NOT_WHILE_DEAD_KEY: &str = "ERR_PLAYER_DEAD";
 
@@ -51,12 +59,12 @@ impl super::UiScript {
             .shown_lines
             .push((key, None));
         sound(self.lua(), key);
-        let event = match crate::messages::kind_of(key) {
+        let event = match kind(self.lua(), key) {
             crate::messages::MsgKind::Error => "UI_ERROR_MESSAGE",
             crate::messages::MsgKind::Info => "UI_INFO_MESSAGE",
             crate::messages::MsgKind::Chat => {
                 if !text.is_empty() {
-                    let chat_type = crate::messages::by_key(key).map_or(0, |r| r.chat_type);
+                    let chat_type = route(self.lua(), key).map_or(0, |r| r.chat_type);
                     self.add_chat_text(chat_type, text);
                 }
                 return;
@@ -120,7 +128,7 @@ impl super::UiScript {
 /// The display's head (`0x5216f0`): the bag-full row (message 11) triggers its tutorial first
 /// (`0x52170c`).
 fn display_head(lua: &Lua, key: &'static str) {
-    if crate::messages::by_key(key).is_some_and(|r| r.id == 0xb) {
+    if key == "ERR_BAG_FULL" {
         super::tutorial::trigger(lua, 0x39);
     }
 }
@@ -128,7 +136,7 @@ fn display_head(lua: &Lua, key: &'static str) {
 /// The display's sound (`0x52172d`, `0x521765`): every row's plays first, a chat row's too,
 /// whatever its text, inside the display call and ahead of the line's event.
 fn sound(lua: &Lua, key: &'static str) {
-    if crate::messages::by_key(key).is_some() {
+    if route(lua, key).is_some() {
         super::sound::play(lua, super::SoundRequest::Message(key));
     }
 }
@@ -140,7 +148,7 @@ fn show(lua: &Lua, key: &'static str, arg: Option<String>) {
         .shown_lines
         .push((key, arg.clone()));
     sound(lua, key);
-    let event = match crate::messages::kind_of(key) {
+    let event = match kind(lua, key) {
         crate::messages::MsgKind::Error => "UI_ERROR_MESSAGE",
         crate::messages::MsgKind::Info => "UI_INFO_MESSAGE",
         crate::messages::MsgKind::Chat => {
@@ -186,7 +194,7 @@ fn add_chat_line(lua: &Lua, key: &'static str, args: &[crate::strings::Arg<'_>])
         return;
     };
     let text = crate::strings::fill(&text, args);
-    let chat_type = crate::messages::by_key(key).map_or(0, |r| r.chat_type);
+    let chat_type = route(lua, key).map_or(0, |r| r.chat_type);
     add_chat_text(lua, chat_type, &text);
 }
 
@@ -247,7 +255,7 @@ pub(crate) fn show_now_arg(lua: &Lua, key: &'static str, arg: &super::PetitionAr
 fn show_filled(lua: &Lua, key: &'static str, args: &[crate::strings::Arg<'_>]) {
     display_head(lua, key);
     sound(lua, key);
-    let event = match crate::messages::kind_of(key) {
+    let event = match kind(lua, key) {
         crate::messages::MsgKind::Error => "UI_ERROR_MESSAGE",
         crate::messages::MsgKind::Info => "UI_INFO_MESSAGE",
         crate::messages::MsgKind::Chat => return add_chat_line(lua, key, args),

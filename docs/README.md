@@ -20,18 +20,23 @@ Data/
 cargo run --locked -p benilla-formats --example which_archive
 ```
 
-## 两种登录方式
+## 登录与端口
 
-| 方式 | 触发条件 | 登录地址 |
+未设置 `BENILLA_TBC_CHARACTER` 时显示登录界面。手动和自动登录共用以下配置。
+
+| 服务 | 默认行为 | 环境变量 |
 | --- | --- | --- |
-| 登录界面 | 未设置 `BENILLA_TBC_CHARACTER` | 用 `WOW_HOST` 指定，例如 `127.0.0.1:3724` |
-| 本机自动登录 | 设置了 `BENILLA_TBC_CHARACTER` | 固定为 `127.0.0.1`，端口由 `BENILLA_TBC_AUTH_PORT` 指定，默认 `13724` |
+| 登录服 | `127.0.0.1:3724` | `BENILLA_TBC_AUTH_PORT` 指定 `127.0.0.1` 的端口，优先于 `WOW_HOST`。后者接受数字回环地址，可带端口。 |
+| 世界服 | 使用服务器列表返回的地址，省略端口时用 `8085` | `BENILLA_TBC_WORLD_PORT` 仅覆盖端口，服务器返回的 IP 仍须是回环地址。 |
+
+使用 SSH 隧道时填写**本地转发端口**。端口变量仅对本次启动生效，取值为 1 到 65535 的十进制整数。执行 `unset WOW_HOST BENILLA_TBC_AUTH_PORT BENILLA_TBC_WORLD_PORT` 可恢复默认配置。
+
+## 自动登录
 
 **自动登录会选取服务器列表中的第一项。指定角色不存在时，程序会尝试创建角色。** 仅使用专用测试账号。以下命令适用于 zsh，沿用前面设置的数据目录和语言，子 shell 退出后不保留本次输入的密码。
 
 ```zsh
 cargo build --locked -p benilla --bin benilla && (
-  export BENILLA_TBC_AUTH_PORT=3724
   export BENILLA_TBC_USER="test-account"
   export BENILLA_TBC_CHARACTER="Testchar"
   read -rs 'BENILLA_TBC_PASS?测试服密码：' || exit 1
@@ -46,8 +51,8 @@ cargo build --locked -p benilla --bin benilla && (
 | 现象 | 检查项 |
 | --- | --- |
 | 找不到语言或档案 | 确认路径末尾是 `Data`，目录内有对应语言包。请使用独立的 2.4.3 数据目录，混入 `lichking.MPQ` 或 `alternate.MPQ` 会导致加载失败。 |
-| 无法登录 | 核对登录方式和相应的端口变量。交互登录请写完整的 `127.0.0.1:端口`，避免使用 `localhost`。 |
-| 登录成功但选服失败 | 检查服务器列表返回的世界服地址。它也必须是带端口的数字回环地址。 |
+| 无法登录 | 检查登录端口和隧道。使用 `WOW_HOST` 时填写数字回环地址，例如 `127.0.0.1`。 |
+| 登录成功但选服失败 | 检查服务器列表返回的世界服地址。单独核对世界服转发端口。 |
 | 意外跳过登录界面 | 执行 `unset BENILLA_TBC_CHARACTER` 后重启。将变量设为空字符串仍会触发自动登录。 |
 
 [开发指南](CONTRIBUTING.md) · [测试清单](METHOD.md)

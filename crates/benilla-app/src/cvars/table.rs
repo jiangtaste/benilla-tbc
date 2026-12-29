@@ -203,7 +203,7 @@ const fn ours(name: &'static str, default: &'static str, why: &'static str) -> R
 
 /// The table as the script VM's registrar wants it: `(name, default)` pairs in table order.
 pub(crate) fn registered_pairs() -> impl Iterator<Item = (&'static str, &'static str)> {
-    registered_rows().map(|r| (r.name, r.default))
+    rows_for_build(crate::ui_script::is_tbc()).map(|(name, row)| (name, row.default))
 }
 
 /// Additional account settings read by the 8606 stock interface.
@@ -215,7 +215,98 @@ pub(super) const REGISTERED_TBC: &[Registered] = &[
     same("showPartyDebuffs", "1").per_account(),
 ];
 
-/// [`REGISTERED`], then [`REGISTERED_WOTLK`], the generated camera rows, and
+/// Controls for later panels that are absent from 8606 FrameXML, GlueXML and
+/// bundled addons. Keep shared rendering, audio, quest watches and manual LFG.
+const LATER_PANELS: &[&str] = &[
+    "conversationMode",
+    "trackedAchievements",
+    "trackerSorting",
+    "trackerFilter",
+    "questPOI",
+    "POIShiftComplete",
+    "lfgSelectedRoles",
+    "lfdCollapsedHeaders",
+    "lfdSelectedDungeons",
+    "g_accountUsesToken",
+    "advancedWorldMap",
+    "watchFrameWidth",
+    "showArenaEnemyFrames",
+    "showArenaEnemyCastbar",
+    "showArenaEnemyPets",
+    "consolidateBuffs",
+    "showToastOnline",
+    "showToastOffline",
+    "showToastBroadcast",
+    "showToastFriendRequest",
+    "showToastConversation",
+    "showToastWindow",
+    "toastDuration",
+    "calendarShowWeeklyHolidays",
+    "calendarShowDarkmoon",
+    "calendarShowBattlegrounds",
+    "calendarShowLockouts",
+    "calendarShowResets",
+    "equipmentManager",
+    "currencyTokensUnused1",
+    "currencyTokensUnused2",
+    "currencyTokensBackpack1",
+    "currencyTokensBackpack2",
+    "showTokenFrame",
+    "showTokenFrameHonor",
+    "showQuestTrackingTooltips",
+    "questLogCollapseFilter",
+    "advancedWatchFrame",
+    "watchFrameIgnoreCursor",
+    "watchFrameBaseAlpha",
+    "watchFrameState",
+    "showQuestObjectivesOnMap",
+    "worldMapOpacity",
+    "dontShowEquipmentSetsOnItems",
+    "cameraSavedVehicleDistance",
+];
+
+/// Give the host and all script VMs exactly the same CVar names.
+pub(super) fn rows_for_build(
+    tbc: bool,
+) -> impl Iterator<Item = (&'static str, &'static Registered)> {
+    let extra = if tbc { REGISTERED_TBC } else { &[] };
+    registered_rows().chain(extra).filter_map(move |row| {
+        let name = match (tbc, row.name) {
+            (true, "autoLootDefault") => "autoLootCorpse",
+            (true, "UnitNameEnemyGuardianName") => "UnitNameEnemyCreationName",
+            (true, "UnitNameFriendlyGuardianName") => "UnitNameFriendlyCreationName",
+            (true, "UnitNameNonCombatCreatureName") => "UnitNameCompanionName",
+            (true, "UnitNameEnemyTotemName" | "UnitNameFriendlyTotemName") => return None,
+            (true, name) if LATER_PANELS.contains(&name) => return None,
+            _ => row.name,
+        };
+        Some((name, row))
+    })
+}
+
+#[test]
+fn tbc_cvar_names_are_unique_and_skip_later_panels() {
+    let names = |tbc| rows_for_build(tbc).map(|(k, _)| k).collect::<Vec<_>>();
+    let legacy = names(false);
+    let tbc = names(true);
+    for key in LATER_PANELS {
+        assert!(legacy.contains(key), "{key}");
+        assert!(!tbc.contains(key), "{key}");
+    }
+    for key in [
+        "autoLootCorpse",
+        "showPartyBuffs",
+        "Sound_EnableMusic",
+        "trackedQuests",
+        "lfgAutoJoin",
+    ] {
+        assert!(tbc.contains(&key), "{key}");
+    }
+    let unique: std::collections::HashSet<_> = tbc.iter().map(|k| k.to_ascii_lowercase()).collect();
+    assert_eq!(unique.len(), tbc.len());
+}
+
+/// [`REGISTERED`], then [`EXPANSION_SETTINGS`], the generated camera rows, and
 /// [`REGISTERED_MAC`] for a Mac build.
 pub(crate) fn registered_rows() -> impl Iterator<Item = &'static Registered> {
     let mac: &[Registered] = match benilla_ui::script::ClientOs::NATIVE {
@@ -224,7 +315,7 @@ pub(crate) fn registered_rows() -> impl Iterator<Item = &'static Registered> {
     };
     REGISTERED
         .iter()
-        .chain(REGISTERED_WOTLK)
+        .chain(EXPANSION_SETTINGS)
         .chain(super::camera_tuning::ROWS.iter())
         .chain(mac)
 }
@@ -260,9 +351,9 @@ pub(crate) const REGISTERED_MAC: &[Registered] = &[
     same("iTunesRemoteFeedback", "1"),
 ];
 
-/// The rows 3.3.5a registers and 1.12.1 has no name for, each with a reader in the 3.3.5a stock UI
-/// or its boot. Their register sites sit in one run.
-pub(crate) const REGISTERED_WOTLK: &[Registered] = &[
+/// Expansion settings for the shared engine. The host and Lua both apply the
+/// build-specific names and exclusions through [`rows_for_build`].
+pub(crate) const EXPANSION_SETTINGS: &[Registered] = &[
     // `hwDetect` (`0x76abaa`, "1", flags 1) and `videoOptionsVersion` (`0x76aa45`, "0", flags 3),
     // the first-run pass's two gates ([`super::Cvars::first_run_defaults`]): the device's init
     // writes `hwDetect` "0" (`0x76abfe`) and stages `videoOptionsVersion` "3" (`0x76b265`).

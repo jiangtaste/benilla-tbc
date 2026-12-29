@@ -669,6 +669,12 @@ pub(super) fn install(lua: &Lua) -> mlua::Result<()> {
         })?,
     )?;
 
+    // Build 8606 uses the quest log, tracked objectives and quest links. Its map has
+    // no objective blobs, and usable quest items remain ordinary bag items.
+    if lua.app_data_ref::<super::TbcClient>().is_some() {
+        return Ok(());
+    }
+
     // GetQuestLogSpecialItemInfo(index) (`0x5e52d0`) → link, texture, charges.
     g.set(
         "GetQuestLogSpecialItemInfo",

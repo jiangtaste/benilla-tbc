@@ -1,3 +1,6 @@
+//! Build 8606 uses manual LFG listings and name replies. Only the later engine
+//! installs automated matchmaking, its catalog, and its world-entry requests.
+//!
 //! The dungeon finder: 12340's engine (`0x552850`-`0x55d440`) held app-side, as 12340 keeps it
 //! engine-side, so a `/reload` keeps it. Each `SMSG_LFG_*` runs its transition at its handler's
 //! step and plays its events, lines and sounds in 12340's order; the group list, the leaves and
@@ -46,24 +49,29 @@ pub(crate) struct UiLfgPlugin;
 
 impl Plugin for UiLfgPlugin {
     fn build(&self, app: &mut App) {
-        use SessionEventKind as K;
+        install_lfg(app, crate::ui_script::is_tbc());
+    }
+}
+
+fn install_lfg(app: &mut App, tbc: bool) {
+    use SessionEventKind as K;
+    // The dispatcher owns all decoded packet kinds. Only the selected build
+    // supplies its model: the 8606 VM owns manual listings, the shared engine
+    // owns the later matchmaking catalog and its entry/exit lifecycle.
+    app.init_resource::<InstanceDifficulty>()
+        .net_handler(K::Lfg, on_lfg)
+        .net_handler(K::TbcLfg, on_tbc_lfg)
+        .net_handler(K::PlayerName, on_tbc_lfg_name)
+        .net_handler(K::InstanceDifficulty, on_instance_difficulty);
+    if !tbc {
         app.init_resource::<LfgEngine>()
-            .init_resource::<InstanceDifficulty>()
             .add_systems(Startup, load_lfg_catalog.after(AssetSet::Open))
-            .add_systems(OnExit(ClientState::InWorld), shutdown_game)
-            .net_handler(K::Lfg, on_lfg)
-            .net_handler(K::TbcLfg, on_tbc_lfg)
-            .net_handler(K::PlayerName, on_tbc_lfg_name)
-            .net_handler(K::InstanceDifficulty, on_instance_difficulty);
+            .add_systems(OnExit(ClientState::InWorld), shutdown_game);
     }
 }
 
 fn load_lfg_catalog(mut commands: Commands, assets: Option<Res<WorldAssets>>) {
     let Some(assets) = assets else { return };
-    // 8606's manual LFG activity list is installed by the TBC UI bindings.
-    if crate::ui_script::is_tbc() {
-        return;
-    }
     let loaded = read_catalog(&mut assets.chain.lock_recover());
     match loaded {
         Ok(cat) => {
@@ -305,35 +313,30 @@ pub(crate) fn send(world: &mut World, request: LfgRequest) {
     }
 }
 
-fn on_tbc_lfg(
-    In(ev): In<SessionEvent>,
-    script: Option<NonSend<UiScript>>,
-    names: Res<NameCache>,
-    net: Res<NetCommands>,
-    areas: Option<Res<crate::area::AreaTableRes>>,
-    mut ui: ResMut<crate::ui_script::live::UiEvents>,
-) {
-    let (SessionEvent::TbcLfg(packet), Some(script)) = (ev, script) else {
+fn on_tbc_lfg(In(ev): In<SessionEvent>, world: &mut World) {
+    let (SessionEvent::TbcLfg(packet), Some(script)) =
+        (ev, world.get_non_send_resource::<UiScript>())
+    else {
         return;
     };
+    let names = world.get_resource::<NameCache>();
+    let net = world.get_resource::<NetCommands>();
+    let areas = world.get_resource::<crate::area::AreaTableRes>();
     let event = script.receive_tbc_lfg(
         packet,
         |guid| {
-            names.resolve(guid, &net)?;
+            let names = names?;
+            names.resolve(guid, net?)?;
             names.player_record(guid)
         },
-        |zone| Some(areas.as_ref()?.0.name(zone)?.to_owned()),
+        |zone| Some(areas?.0.name(zone)?.to_owned()),
     );
     if let Some(event) = event {
-        ui.fire(event, Vec::new());
+        crate::ui_script::safe_world::raise(world, event, Vec::new());
     }
 }
 
-fn on_tbc_lfg_name(
-    In(ev): In<SessionEvent>,
-    script: Option<NonSend<UiScript>>,
-    mut ui: ResMut<crate::ui_script::live::UiEvents>,
-) {
+fn on_tbc_lfg_name(In(ev): In<SessionEvent>, world: &mut World) {
     let (
         SessionEvent::PlayerName {
             guid,
@@ -343,7 +346,7 @@ fn on_tbc_lfg_name(
             ..
         },
         Some(script),
-    ) = (ev, script)
+    ) = (ev, world.get_non_send_resource::<UiScript>())
     else {
         return;
     };
@@ -353,7 +356,7 @@ fn on_tbc_lfg_name(
         ..Default::default()
     };
     if script.tbc_lfg_name(guid, record) {
-        ui.fire("UPDATE_LFG_LIST", Vec::new());
+        crate::ui_script::safe_world::raise(world, "UPDATE_LFG_LIST", Vec::new());
     }
 }
 
@@ -446,9 +449,10 @@ pub(crate) fn clear_party_info(world: &mut World) {
 /// The world entry's dungeon finder part (`0x528267` -> `0x557240`), after the battlefield's: the
 /// proposal latch zeroed, then the join status and the lock info asked.
 pub(crate) fn enter_world(world: &mut World) {
-    if let Some(mut engine) = world.get_resource_mut::<LfgEngine>() {
-        engine.0.last_proposal_id = 0;
-    }
+    let Some(mut engine) = world.get_resource_mut::<LfgEngine>() else {
+        return;
+    };
+    engine.0.last_proposal_id = 0;
     send(world, LfgRequest::GetStatus);
     send(world, LfgRequest::PlayerLockInfo);
 }
@@ -835,6 +839,20 @@ fn show(world: &mut World, lines: Vec<LfgLine>) {
 mod tests {
     use super::*;
     use bevy::ecs::system::RunSystemOnce;
+
+    #[test]
+    fn tbc_manual_listings_never_request_dungeon_finder_status_or_locks() {
+        let mut app = App::new();
+        install_lfg(&mut app, true);
+        let world = app.world_mut();
+        assert!(world.contains_resource::<InstanceDifficulty>());
+        assert!(!world.contains_resource::<LfgEngine>());
+        let (tx, rx) = crossbeam_channel::unbounded();
+        world.insert_resource(NetCommands(tx));
+        enter_world(world);
+        joining_party(world);
+        assert!(rx.is_empty());
+    }
 
     /// `SMSG_INSTANCE_DIFFICULTY` (`0x526bac`): the dynamic difficulty into the group's cell
     /// (`[0xbd1980]`), the instance difficulty into its own (`[0xbd0894]`).

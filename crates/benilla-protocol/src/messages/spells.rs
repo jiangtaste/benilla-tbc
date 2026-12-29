@@ -251,8 +251,182 @@ pub fn wotlk_cast_fail_shared(wire: u8) -> u8 {
 /// `SPELL_FAILED_UNKNOWN` in the shared numbering.
 const SHARED_CAST_FAIL_UNKNOWN: u8 = 0x91;
 
-// CMaNGOS build 8606's SpellCastResult, mapped by SPELL_FAILED_* name to the shared IDs.
-const TBC_CAST_FAIL_SHARED: [u8; 169] = [
+/// 8606 GlobalStrings keys in wire order. The last client code is 0xa8.
+/// Checked against the 2.4.3 `SpellCastResult` names in CMaNGOS-TBC Spells/SpellDefines.h.
+pub const TBC_CAST_FAIL_KEYS: [&str; 169] = [
+    "SPELL_FAILED_AFFECTING_COMBAT",
+    "SPELL_FAILED_ALREADY_AT_FULL_HEALTH",
+    "SPELL_FAILED_ALREADY_AT_FULL_MANA",
+    "SPELL_FAILED_ALREADY_AT_FULL_POWER",
+    "SPELL_FAILED_ALREADY_BEING_TAMED",
+    "SPELL_FAILED_ALREADY_HAVE_CHARM",
+    "SPELL_FAILED_ALREADY_HAVE_SUMMON",
+    "SPELL_FAILED_ALREADY_OPEN",
+    "SPELL_FAILED_AURA_BOUNCED",
+    "SPELL_FAILED_AUTOTRACK_INTERRUPTED",
+    "SPELL_FAILED_BAD_IMPLICIT_TARGETS",
+    "SPELL_FAILED_BAD_TARGETS",
+    "SPELL_FAILED_CANT_BE_CHARMED",
+    "SPELL_FAILED_CANT_BE_DISENCHANTED",
+    "SPELL_FAILED_CANT_BE_DISENCHANTED_SKILL",
+    "SPELL_FAILED_CANT_BE_PROSPECTED",
+    "SPELL_FAILED_CANT_CAST_ON_TAPPED",
+    "SPELL_FAILED_CANT_DUEL_WHILE_INVISIBLE",
+    "SPELL_FAILED_CANT_DUEL_WHILE_STEALTHED",
+    "SPELL_FAILED_CANT_STEALTH",
+    "SPELL_FAILED_CASTER_AURASTATE",
+    "SPELL_FAILED_CASTER_DEAD",
+    "SPELL_FAILED_CHARMED",
+    "SPELL_FAILED_CHEST_IN_USE",
+    "SPELL_FAILED_CONFUSED",
+    "SPELL_FAILED_DONT_REPORT",
+    "SPELL_FAILED_EQUIPPED_ITEM",
+    "SPELL_FAILED_EQUIPPED_ITEM_CLASS",
+    "SPELL_FAILED_EQUIPPED_ITEM_CLASS_MAINHAND",
+    "SPELL_FAILED_EQUIPPED_ITEM_CLASS_OFFHAND",
+    "SPELL_FAILED_ERROR",
+    "SPELL_FAILED_FIZZLE",
+    "SPELL_FAILED_FLEEING",
+    "SPELL_FAILED_FOOD_LOWLEVEL",
+    "SPELL_FAILED_HIGHLEVEL",
+    "SPELL_FAILED_HUNGER_SATIATED",
+    "SPELL_FAILED_IMMUNE",
+    "SPELL_FAILED_INTERRUPTED",
+    "SPELL_FAILED_INTERRUPTED_COMBAT",
+    "SPELL_FAILED_ITEM_ALREADY_ENCHANTED",
+    "SPELL_FAILED_ITEM_GONE",
+    "SPELL_FAILED_ITEM_NOT_FOUND",
+    "SPELL_FAILED_ITEM_NOT_READY",
+    "SPELL_FAILED_LEVEL_REQUIREMENT",
+    "SPELL_FAILED_LINE_OF_SIGHT",
+    "SPELL_FAILED_LOWLEVEL",
+    "SPELL_FAILED_LOW_CASTLEVEL",
+    "SPELL_FAILED_MAINHAND_EMPTY",
+    "SPELL_FAILED_MOVING",
+    "SPELL_FAILED_NEED_AMMO",
+    "SPELL_FAILED_NEED_AMMO_POUCH",
+    "SPELL_FAILED_NEED_EXOTIC_AMMO",
+    "SPELL_FAILED_NOPATH",
+    "SPELL_FAILED_NOT_BEHIND",
+    "SPELL_FAILED_NOT_FISHABLE",
+    "SPELL_FAILED_NOT_FLYING",
+    "SPELL_FAILED_NOT_HERE",
+    "SPELL_FAILED_NOT_INFRONT",
+    "SPELL_FAILED_NOT_IN_CONTROL",
+    "SPELL_FAILED_NOT_KNOWN",
+    "SPELL_FAILED_NOT_MOUNTED",
+    "SPELL_FAILED_NOT_ON_TAXI",
+    "SPELL_FAILED_NOT_ON_TRANSPORT",
+    "SPELL_FAILED_NOT_READY",
+    "SPELL_FAILED_NOT_SHAPESHIFT",
+    "SPELL_FAILED_NOT_STANDING",
+    "SPELL_FAILED_NOT_TRADEABLE",
+    "SPELL_FAILED_NOT_TRADING",
+    "SPELL_FAILED_NOT_UNSHEATHED",
+    "SPELL_FAILED_NOT_WHILE_GHOST",
+    "SPELL_FAILED_NO_AMMO",
+    "SPELL_FAILED_NO_CHARGES_REMAIN",
+    "SPELL_FAILED_NO_CHAMPION",
+    "SPELL_FAILED_NO_COMBO_POINTS",
+    "SPELL_FAILED_NO_DUELING",
+    "SPELL_FAILED_NO_ENDURANCE",
+    "SPELL_FAILED_NO_FISH",
+    "SPELL_FAILED_NO_ITEMS_WHILE_SHAPESHIFTED",
+    "SPELL_FAILED_NO_MOUNTS_ALLOWED",
+    "SPELL_FAILED_NO_PET",
+    "SPELL_FAILED_NO_POWER",
+    "SPELL_FAILED_NOTHING_TO_DISPEL",
+    "SPELL_FAILED_NOTHING_TO_STEAL",
+    "SPELL_FAILED_ONLY_ABOVEWATER",
+    "SPELL_FAILED_ONLY_DAYTIME",
+    "SPELL_FAILED_ONLY_INDOORS",
+    "SPELL_FAILED_ONLY_MOUNTED",
+    "SPELL_FAILED_ONLY_NIGHTTIME",
+    "SPELL_FAILED_ONLY_OUTDOORS",
+    "SPELL_FAILED_ONLY_SHAPESHIFT",
+    "SPELL_FAILED_ONLY_STEALTHED",
+    "SPELL_FAILED_ONLY_UNDERWATER",
+    "SPELL_FAILED_OUT_OF_RANGE",
+    "SPELL_FAILED_PACIFIED",
+    "SPELL_FAILED_POSSESSED",
+    "SPELL_FAILED_REAGENTS",
+    "SPELL_FAILED_REQUIRES_AREA",
+    "SPELL_FAILED_REQUIRES_SPELL_FOCUS",
+    "SPELL_FAILED_ROOTED",
+    "SPELL_FAILED_SILENCED",
+    "SPELL_FAILED_SPELL_IN_PROGRESS",
+    "SPELL_FAILED_SPELL_LEARNED",
+    "SPELL_FAILED_SPELL_UNAVAILABLE",
+    "SPELL_FAILED_STUNNED",
+    "SPELL_FAILED_TARGETS_DEAD",
+    "SPELL_FAILED_TARGET_AFFECTING_COMBAT",
+    "SPELL_FAILED_TARGET_AURASTATE",
+    "SPELL_FAILED_TARGET_DUELING",
+    "SPELL_FAILED_TARGET_ENEMY",
+    "SPELL_FAILED_TARGET_ENRAGED",
+    "SPELL_FAILED_TARGET_FRIENDLY",
+    "SPELL_FAILED_TARGET_IN_COMBAT",
+    "SPELL_FAILED_TARGET_IS_PLAYER",
+    "SPELL_FAILED_TARGET_IS_PLAYER_CONTROLLED",
+    "SPELL_FAILED_TARGET_NOT_DEAD",
+    "SPELL_FAILED_TARGET_NOT_IN_PARTY",
+    "SPELL_FAILED_TARGET_NOT_LOOTED",
+    "SPELL_FAILED_TARGET_NOT_PLAYER",
+    "SPELL_FAILED_TARGET_NO_POCKETS",
+    "SPELL_FAILED_TARGET_NO_WEAPONS",
+    "SPELL_FAILED_TARGET_UNSKINNABLE",
+    "SPELL_FAILED_THIRST_SATIATED",
+    "SPELL_FAILED_TOO_CLOSE",
+    "SPELL_FAILED_TOO_MANY_OF_ITEM",
+    "SPELL_FAILED_TOTEM_CATEGORY",
+    "SPELL_FAILED_TOTEMS",
+    "SPELL_FAILED_TRAINING_POINTS",
+    "SPELL_FAILED_TRY_AGAIN",
+    "SPELL_FAILED_UNIT_NOT_BEHIND",
+    "SPELL_FAILED_UNIT_NOT_INFRONT",
+    "SPELL_FAILED_WRONG_PET_FOOD",
+    "SPELL_FAILED_NOT_WHILE_FATIGUED",
+    "SPELL_FAILED_TARGET_NOT_IN_INSTANCE",
+    "SPELL_FAILED_NOT_WHILE_TRADING",
+    "SPELL_FAILED_TARGET_NOT_IN_RAID",
+    "SPELL_FAILED_DISENCHANT_WHILE_LOOTING",
+    "SPELL_FAILED_PROSPECT_WHILE_LOOTING",
+    "SPELL_FAILED_NEED_MORE_ITEMS",
+    "SPELL_FAILED_TARGET_FREEFORALL",
+    "SPELL_FAILED_NO_EDIBLE_CORPSES",
+    "SPELL_FAILED_ONLY_BATTLEGROUNDS",
+    "SPELL_FAILED_TARGET_NOT_GHOST",
+    "SPELL_FAILED_TOO_MANY_SKILLS",
+    "SPELL_FAILED_TRANSFORM_UNUSABLE",
+    "SPELL_FAILED_WRONG_WEATHER",
+    "SPELL_FAILED_DAMAGE_IMMUNE",
+    "SPELL_FAILED_PREVENTED_BY_MECHANIC",
+    "SPELL_FAILED_PLAY_TIME",
+    "SPELL_FAILED_REPUTATION",
+    "SPELL_FAILED_MIN_SKILL",
+    "SPELL_FAILED_NOT_IN_ARENA",
+    "SPELL_FAILED_NOT_ON_SHAPESHIFT",
+    "SPELL_FAILED_NOT_ON_STEALTHED",
+    "SPELL_FAILED_NOT_ON_DAMAGE_IMMUNE",
+    "SPELL_FAILED_NOT_ON_MOUNTED",
+    "SPELL_FAILED_TOO_SHALLOW",
+    "SPELL_FAILED_TARGET_NOT_IN_SANCTUARY",
+    "SPELL_FAILED_TARGET_IS_TRIVIAL",
+    "SPELL_FAILED_BM_OR_INVISGOD",
+    "SPELL_FAILED_EXPERT_RIDING_REQUIREMENT",
+    "SPELL_FAILED_ARTISAN_RIDING_REQUIREMENT",
+    "SPELL_FAILED_NOT_IDLE",
+    "SPELL_FAILED_NOT_INACTIVE",
+    "SPELL_FAILED_PARTIAL_PLAYTIME",
+    "SPELL_FAILED_NO_PLAYTIME",
+    "SPELL_FAILED_NOT_IN_BATTLEGROUND",
+    "SPELL_FAILED_ONLY_IN_ARENA",
+    "SPELL_FAILED_TARGET_LOCKED_TO_RAID_INSTANCE",
+    "SPELL_FAILED_UNKNOWN",
+];
+
+/// Build 8606 spell errors indexed by the wire byte, in the shared UI numbering.
+const TBC_CAST_FAIL_SHARED: [u8; TBC_CAST_FAIL_KEYS.len()] = [
     0x00, 0x01, 0x93, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x94, 0x0d,
     0x0e, 0x0f, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d,
     0x1e, 0x1f, 0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x29, 0x2a, 0x2b, 0x2c, 0x2d,
@@ -260,13 +434,15 @@ const TBC_CAST_FAIL_SHARED: [u8; 169] = [
     0x3d, 0x3e, 0x3f, 0x40, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49, 0x4a, 0x4b, 0x4c,
     0x4d, 0x4e, 0x4f, 0x50, 0x51, 0x52, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58, 0x59, 0x5a, 0x5b, 0x5c,
     0x5d, 0x5e, 0x5f, 0x60, 0x61, 0x62, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68, 0x69, 0x6a, 0x6b, 0x6c,
-    0x6d, 0x9a, 0x6e, 0x6f, 0x70, 0x71, 0x72, 0x73, 0x74, 0x75, 0x76, 0x77, 0x9c, 0x78, 0x91, 0x7a,
-    0x7b, 0x7c, 0x7d, 0x7e, 0x7f, 0x80, 0x81, 0x91, 0x91, 0x97, 0x85, 0x86, 0x87, 0x88, 0x91, 0x8a,
+    0x6d, 0x9a, 0x6e, 0x6f, 0x70, 0x71, 0x72, 0x73, 0x74, 0x75, 0x76, 0x77, 0x9c, 0x78, 0x79, 0x7a,
+    0x7b, 0x7c, 0x7d, 0x7e, 0x7f, 0x80, 0x81, 0x82, 0x83, 0x97, 0x85, 0x86, 0x87, 0x88, 0x89, 0x8a,
     0x8b, 0x8c, 0x8d, 0x8e, 0x8f, 0x90, 0x9d, 0x9e, 0x9f, 0xa0, 0xa1, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6,
     0xa7, 0xa8, 0xa9, 0xaa, 0xab, 0xac, 0xae, 0xaf, 0x91,
 ];
 
-pub(crate) fn tbc_cast_fail_shared(wire: u8) -> u8 {
+/// Map a build 8606 spell failure to the shared UI index. Server-only codes
+/// and bytes beyond the client table display the generic failure.
+pub fn tbc_cast_fail_shared(wire: u8) -> u8 {
     TBC_CAST_FAIL_SHARED
         .get(usize::from(wire))
         .copied()
@@ -978,6 +1154,36 @@ pub fn dismiss_critter(critter_guid: u64) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tbc_cast_results_keep_native_errors_removed_in_later_builds() {
+        for (wire, shared, key) in [
+            (0x7e, 0x79, "SPELL_FAILED_TRAINING_POINTS"),
+            (0x87, 0x82, "SPELL_FAILED_DISENCHANT_WHILE_LOOTING"),
+            (0x88, 0x83, "SPELL_FAILED_PROSPECT_WHILE_LOOTING"),
+            (0x8e, 0x89, "SPELL_FAILED_TOO_MANY_SKILLS"),
+        ] {
+            assert_eq!(TBC_CAST_FAIL_KEYS[usize::from(wire)], key);
+            assert_eq!(tbc_cast_fail_shared(wire), shared);
+            let mut body = vec![1, 0, 0, 0, wire, 9];
+            let (count, id, outcome) = read_cast_result_tbc(&mut body.as_slice()).unwrap();
+            assert_eq!((count, id), (9, 1));
+            assert!(
+                matches!(outcome, CastOutcome::Failed { reason, wire: raw, .. }
+                if reason == shared && raw == wire)
+            );
+            body.pop();
+            let (count, id, outcome) = read_pet_cast_result_tbc(&mut body.as_slice()).unwrap();
+            assert_eq!((count, id), (0, 1));
+            assert!(
+                matches!(outcome, CastOutcome::Failed { reason, wire: raw, .. }
+                if reason == shared && raw == wire)
+            );
+        }
+        for wire in 0xa8..=0xff {
+            assert_eq!(tbc_cast_fail_shared(wire), SHARED_CAST_FAIL_UNKNOWN);
+        }
+    }
 
     /// AzerothCore's trainer buy: `SendPlaySpellImpact(player, 362)`, `u64` guid then `u32` kit.
     #[test]

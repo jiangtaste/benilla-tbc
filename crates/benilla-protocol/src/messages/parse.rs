@@ -30,6 +30,35 @@ fn read_to_end(r: &[u8], what: &str) -> io::Result<()> {
     ))
 }
 
+/// Decode 8606 server packets whose numeric IDs overlap unrelated legacy messages.
+/// These packets have fixed fields, so reject a truncated or mismatched body.
+pub(crate) fn parse_tbc_control(op: u16, mut body: &[u8]) -> io::Result<Option<ServerPacket>> {
+    let packet = match op {
+        opcode::SMSG_TOTEM_CREATED_TBC => {
+            ServerPacket::TotemCreated(totem::read_totem_created(&mut body)?)
+        }
+        opcode::SMSG_OVERRIDE_LIGHT_TBC => {
+            ServerPacket::OverrideLight(super::notices::read_override_light(&mut body)?)
+        }
+        opcode::MSG_GUILD_PERMISSIONS_TBC => {
+            ServerPacket::GuildPermissions(guild::read_guild_permissions(&mut body)?)
+        }
+        opcode::SMSG_SPLINE_MOVE_SET_FLYING_TBC | opcode::SMSG_SPLINE_MOVE_UNSET_FLYING_TBC => {
+            ServerPacket::SplineMoveMode {
+                guid: read_packed_guid(&mut body)?,
+                mode: SplineMode::Flying,
+                apply: op == opcode::SMSG_SPLINE_MOVE_SET_FLYING_TBC,
+            }
+        }
+        _ => return Ok(None),
+    };
+    read_to_end(
+        body,
+        crate::tbc::opcode_name(op).unwrap_or("8606 control message"),
+    )?;
+    Ok(Some(packet))
+}
+
 pub(crate) fn read_creature_query_response_tbc(mut body: &[u8]) -> io::Result<ServerPacket> {
     let packet = read_creature_query_response(&mut body, false)?;
     read_to_end(body, "8606 creature query response")?;
@@ -2671,6 +2700,43 @@ fn parse_server_body(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tbc_flight_observers_use_the_native_pair_and_leave_summon_cancel_alone() {
+        for (id, expected) in [(0x421, true), (0x422, false)] {
+            let packet = parse_tbc_control(id, &[1, 7]).unwrap();
+            assert!(matches!(packet, Some(ServerPacket::SplineMoveMode {
+                guid: 7, mode: SplineMode::Flying, apply
+            }) if apply == expected));
+            assert!(parse_tbc_control(id, &[1]).is_err());
+            assert!(parse_tbc_control(id, &[1, 7, 0]).is_err());
+        }
+        assert!(parse_tbc_control(0x423, &[]).unwrap().is_none());
+    }
+
+    #[test]
+    fn tbc_light_totem_and_guild_packets_decode_at_their_own_numbers() {
+        let light: Vec<u8> = [5u32, 17, 250]
+            .into_iter()
+            .flat_map(u32::to_le_bytes)
+            .collect();
+        assert!(matches!(parse_tbc_control(0x411, &light).unwrap(),
+            Some(ServerPacket::OverrideLight(l)) if (l.light, l.override_id, l.transition_ms) == (5, 17, 250)));
+        let mut totem = vec![2];
+        totem.extend_from_slice(&42u64.to_le_bytes());
+        totem.extend_from_slice(&60000u32.to_le_bytes());
+        totem.extend_from_slice(&8071u32.to_le_bytes());
+        assert!(matches!(parse_tbc_control(0x412, &totem).unwrap(),
+            Some(ServerPacket::TotemCreated(t)) if (t.slot, t.guid, t.duration_ms, t.spell_id) == (2, 42, 60000, 8071)));
+        let mut guild = [0; 61];
+        guild[0] = 2;
+        guild[12] = 1;
+        guild[13] = 7;
+        assert!(matches!(parse_tbc_control(0x3fc, &guild).unwrap(),
+            Some(ServerPacket::GuildPermissions(g)) if (g.rank, g.num_tabs, g.bank.tabs[0].0) == (2, 1, 7)));
+        assert!(parse_tbc_control(0x412, &light).is_err());
+        assert!(parse_tbc_control(0x413, &totem).unwrap().is_none());
+    }
 
     #[test]
     fn a_trailing_byte_is_reported_as_tail_one_and_never_as_a_failure() {

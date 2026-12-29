@@ -1297,7 +1297,7 @@ fn build(In((item, script, passes)): In<(ChatLine, UiScript, bool)>, p: AddParam
                         if chat_type == msg.chat_type {
                             msg.wire_type
                         } else {
-                            benilla_protocol::messages::wotlk_chat_type::EMOTE
+                            benilla_protocol::messages::tbc_chat_type::EMOTE
                         },
                         kind_of_wire(chat_type),
                         text,
@@ -1316,7 +1316,7 @@ fn build(In((item, script, passes)): In<(ChatLine, UiScript, bool)>, p: AddParam
             if text_filter.should_drop(wire_type, flag_of_tag(msg.chat_tag), langs.is_gm(), &text) {
                 // Nothing shows in its place; a line the add took as type 7, a foreign whisper
                 // included (`0x50bfc7`), from a set guid is reported (`0x50a6c4`-`0x50a718`).
-                if wire_type == benilla_protocol::messages::wotlk_chat_type::WHISPER
+                if wire_type == benilla_protocol::messages::tbc_chat_type::WHISPER
                     && msg.sender_guid != 0
                 {
                     let _ = commands.0.send(crate::net::ClientCommand::ChatFiltered {
@@ -1700,13 +1700,12 @@ fn composed_passes(
     viewer_is_gm: bool,
     commands: &NetCommands,
 ) -> bool {
-    let Some(add_type) = event.kind.and_then(super::event::wotlk_type_of_kind) else {
+    let Some(add_type) = event.kind.and_then(super::event::type_of_kind) else {
         return true;
     };
     event.text = recolor_quest_links(std::mem::take(&mut event.text), player_level);
     if text_filter.should_drop(add_type, &event.flag, viewer_is_gm, &event.text) {
-        if add_type == benilla_protocol::messages::wotlk_chat_type::WHISPER
-            && event.sender_guid != 0
+        if add_type == benilla_protocol::messages::tbc_chat_type::WHISPER && event.sender_guid != 0
         {
             let _ = commands.0.send(crate::net::ClientCommand::ChatFiltered {
                 guid: event.sender_guid,
@@ -1820,7 +1819,7 @@ fn run_step(world: &mut World, script: &mut UiScript, step: Step) {
 /// caller's type, name, channel and guid, with no sender word (a defense line pushes 0 for each but
 /// the channel, `0x50c4a3`-`0x50c4c6`); the record keeps only its listed types (`0x4fb1a0`).
 fn composed_record(event: &ChatEvent) -> Option<benilla_ui::script::ChatRecord> {
-    let chat_type = event.kind.and_then(super::event::wotlk_type_of_kind)?;
+    let chat_type = event.kind.and_then(super::event::type_of_kind)?;
     Some(benilla_ui::script::ChatRecord {
         chat_type: u32::from(chat_type),
         sender_guid: event.sender_guid,

@@ -47,7 +47,7 @@ pub(crate) const MAX_LETTERS: usize = 64;
 #[derive(Resource, Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Realmlist {
     address: String,
-    /// `$WOW_HOST` owns this session, so CVar writes cannot retarget the connection.
+    /// The launcher or `$WOW_HOST` owns this session, so CVar writes cannot retarget the connection.
     pinned_by_env: bool,
 }
 
@@ -55,10 +55,7 @@ impl Default for Realmlist {
     fn default() -> Self {
         match std::env::var("WOW_HOST") {
             // Verbatim, not normalized.
-            Ok(host) if !host.trim().is_empty() => Realmlist {
-                address: host,
-                pinned_by_env: true,
-            },
+            Ok(host) if !host.trim().is_empty() => Self::pinned(host),
             _ => Realmlist {
                 address: DEFAULT_REALMLIST.to_string(),
                 pinned_by_env: false,
@@ -68,6 +65,13 @@ impl Default for Realmlist {
 }
 
 impl Realmlist {
+    pub(crate) fn pinned(address: String) -> Self {
+        Self {
+            address,
+            pinned_by_env: true,
+        }
+    }
+
     /// A realmlist with no env pin, for tests, since [`Default`] reads `$WOW_HOST`.
     #[cfg(test)]
     pub(crate) fn unpinned(address: &str) -> Self {

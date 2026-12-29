@@ -9,22 +9,15 @@ use crate::wire::{read_f32_le, read_u32_le, Vector3d};
 pub(super) const MOVEMENT_FLAG_ON_TRANSPORT: u32 = 0x0200_0000;
 pub(super) const MOVEMENT_FLAG_JUMPING: u32 = 0x2000;
 pub(super) const MOVEMENT_FLAG_SWIMMING: u32 = 0x20_0000;
-/// 1.12.1's root bit, 3.3.5a's `ROOT` (`0x800`) once mapped.
 const MOVEMENT_FLAG_ROOT: u32 = 0x1000;
 pub(super) const MOVEMENT_FLAG_SPLINE_ENABLED: u32 = 0x40_0000;
-/// 1.12.1's flying bit, 3.3.5a's `FLYING` (`0x200_0000`) once mapped.
+/// Internal movement bits. In 8606, ascending and flying overlap the engine's
+/// original spline and transport bits, so both are remapped at the wire boundary.
 pub const CLASSIC_FLYING: u32 = 0x100_0000;
-/// 3.3.5a's `ASCENDING` (`0x40_0000`) in the 1.12.1 word: its `MOVEFLAG_UNUSED10`, since 1.12.1's
-/// `0x40_0000` is the spline bit.
 pub const CLASSIC_ASCENDING: u32 = 0x200;
-/// 3.3.5a's `DESCENDING` (`0x80_0000`) in the 1.12.1 word, where that bit is unused.
 pub const CLASSIC_DESCENDING: u32 = 0x80_0000;
-/// 3.3.5a's `CAN_FLY` (`0x100_0000`) in the 1.12.1 word, a bit 1.12.1 never defines.
 pub const CLASSIC_CAN_FLY: u32 = 0x800_0000;
-/// 3.3.5a's `DISABLE_GRAVITY` (`0x400`) in the 1.12.1 word: the same bit, 1.12.1's levitating.
 pub const CLASSIC_DISABLE_GRAVITY: u32 = 0x400;
-/// 3.3.5a's `PENDING_ROOT` (`0x10_0000`) in the 1.12.1 word, a bit 1.12.1 never defines: a root
-/// held off while the body falls, applied on landing (`0x9884b8`).
 pub const CLASSIC_PENDING_ROOT: u32 = 0x8000_0000;
 
 /// The 1.12.1-bit flags a launch leaves (`0x6f0e30`): a swim or flight ends, the root becomes a
@@ -47,8 +40,9 @@ pub(super) fn read_move_time_skipped(r: &mut &[u8]) -> io::Result<(u64, u32)> {
     Ok((guid, lag_ms))
 }
 
-/// 3.3.5a's `MovementFlags` (AzerothCore `UnitDefines.h`), where its bit differs from 1.12.1's.
-mod wotlk_flag {
+/// The 32-bit flags word is shared by build 8606 and the later layout.
+/// See CMaNGOS-TBC Entities/Object.h, MovementFlags. The extra byte is separate.
+pub(crate) mod wire_flag {
     pub const ON_TRANSPORT: u32 = 0x200;
     pub const DISABLE_GRAVITY: u32 = 0x400;
     pub const ROOT: u32 = 0x800;
@@ -64,6 +58,11 @@ mod wotlk_flag {
     pub const FLYING: u32 = 0x200_0000;
     pub const SPLINE_ELEVATION: u32 = 0x400_0000;
     pub const SPLINE_ENABLED: u32 = 0x800_0000;
+}
+
+/// The older engine path reads a separate 16-bit extra word. None of these
+/// fields changes the length of an 8606 body.
+mod legacy_flag2 {
     /// `MovementFlags2`: the transport tail carries a second time.
     pub const FLAG2_INTERPOLATED_MOVEMENT: u16 = 0x400;
     /// `MovementFlags2`: pitch is on the wire without swimming or flying.
@@ -75,70 +74,46 @@ mod wotlk_flag {
 
 /// The second flags word's swim-to-fly bit, as [`MovementInfo::flags2`] carries it.
 pub const FLAG2_CAN_TRANSITION_BETWEEN_SWIM_AND_FLY: u16 =
-    wotlk_flag::FLAG2_CAN_TRANSITION_BETWEEN_SWIM_AND_FLY;
+    legacy_flag2::FLAG2_CAN_TRANSITION_BETWEEN_SWIM_AND_FLY;
 
-/// 3.3.5a's movement flags in 1.12.1's bits. 3.3.5a moved transport to `0x200` and spline to
-/// `0x0800_0000`, shifted root through the pending bits down by one and added ascending,
-/// descending, can-fly and pending-root, which ride 1.12.1's unused bits ([`CLASSIC_ASCENDING`],
-/// [`CLASSIC_DESCENDING`], [`CLASSIC_CAN_FLY`], [`CLASSIC_PENDING_ROOT`]). Its gravity off is
-/// 1.12.1's levitating and its flying 1.12.1's `0x0100_0000`.
-pub(crate) fn classic_flags_from_wotlk(flags: u32) -> u32 {
-    // Forward through walking, and swimming, spline elevation, water walk, safe fall and hover,
-    // keep their bit.
-    let mut classic = flags & (0x1ff | 0x20_0000 | 0x400_0000 | 0x7000_0000);
-    let moved: [(u32, u32); 17] = [
-        (wotlk_flag::ON_TRANSPORT, MOVEMENT_FLAG_ON_TRANSPORT),
-        (wotlk_flag::PENDING_ROOT, CLASSIC_PENDING_ROOT),
-        (wotlk_flag::ASCENDING, CLASSIC_ASCENDING),
-        (wotlk_flag::DESCENDING, CLASSIC_DESCENDING),
-        (wotlk_flag::CAN_FLY, CLASSIC_CAN_FLY),
-        (wotlk_flag::DISABLE_GRAVITY, 0x400),
-        (wotlk_flag::ROOT, 0x1000),
-        (wotlk_flag::FALLING, MOVEMENT_FLAG_JUMPING),
-        (0x2000, 0x4000),      // falling far
-        (0x4000, 0x8000),      // pending stop
-        (0x8000, 0x1_0000),    // pending strafe stop
-        (0x1_0000, 0x2_0000),  // pending forward
-        (0x2_0000, 0x4_0000),  // pending backward
-        (0x4_0000, 0x8_0000),  // pending strafe left
-        (0x8_0000, 0x10_0000), // pending strafe right
-        (wotlk_flag::FLYING, 0x100_0000),
-        (wotlk_flag::SPLINE_ENABLED, MOVEMENT_FLAG_SPLINE_ENABLED),
-    ];
-    for (wotlk, shared) in moved {
-        if flags & wotlk != 0 {
+// Map the shared 32-bit wire layout to the engine's original flags. Keep both
+// directions on one table so relays and outgoing moves cannot drift apart.
+const UNCHANGED: u32 = 0x1ff | wire_flag::SWIMMING | wire_flag::SPLINE_ELEVATION | 0x7000_0000;
+const MOVED_FLAGS: [(u32, u32); 17] = [
+    (wire_flag::ON_TRANSPORT, MOVEMENT_FLAG_ON_TRANSPORT),
+    (wire_flag::PENDING_ROOT, CLASSIC_PENDING_ROOT),
+    (wire_flag::ASCENDING, CLASSIC_ASCENDING),
+    (wire_flag::DESCENDING, CLASSIC_DESCENDING),
+    (wire_flag::CAN_FLY, CLASSIC_CAN_FLY),
+    (wire_flag::DISABLE_GRAVITY, CLASSIC_DISABLE_GRAVITY),
+    (wire_flag::ROOT, MOVEMENT_FLAG_ROOT),
+    (wire_flag::FALLING, MOVEMENT_FLAG_JUMPING),
+    (0x2000, 0x4000),      // falling far
+    (0x4000, 0x8000),      // pending stop
+    (0x8000, 0x1_0000),    // pending strafe stop
+    (0x1_0000, 0x2_0000),  // pending forward
+    (0x2_0000, 0x4_0000),  // pending backward
+    (0x4_0000, 0x8_0000),  // pending strafe left
+    (0x8_0000, 0x10_0000), // pending strafe right
+    (wire_flag::FLYING, CLASSIC_FLYING),
+    (wire_flag::SPLINE_ENABLED, MOVEMENT_FLAG_SPLINE_ENABLED),
+];
+
+pub(crate) fn classic_flags_from_wire(flags: u32) -> u32 {
+    let mut classic = flags & UNCHANGED;
+    for (wire, shared) in MOVED_FLAGS {
+        if flags & wire != 0 {
             classic |= shared;
         }
     }
     classic
 }
 
-/// 1.12.1's movement flags in 3.3.5a's bits, the inverse of [`classic_flags_from_wotlk`] on every
-/// bit it produces.
-pub(crate) fn wotlk_flags_from_classic(classic: u32) -> u32 {
-    let mut flags = classic & (0x1ff | 0x20_0000 | 0x400_0000 | 0x7000_0000);
-    let moved: [(u32, u32); 17] = [
-        (MOVEMENT_FLAG_ON_TRANSPORT, wotlk_flag::ON_TRANSPORT),
-        (CLASSIC_PENDING_ROOT, wotlk_flag::PENDING_ROOT),
-        (CLASSIC_ASCENDING, wotlk_flag::ASCENDING),
-        (CLASSIC_DESCENDING, wotlk_flag::DESCENDING),
-        (CLASSIC_CAN_FLY, wotlk_flag::CAN_FLY),
-        (0x400, wotlk_flag::DISABLE_GRAVITY),
-        (0x1000, wotlk_flag::ROOT),
-        (MOVEMENT_FLAG_JUMPING, wotlk_flag::FALLING),
-        (0x4000, 0x2000),      // falling far
-        (0x8000, 0x4000),      // pending stop
-        (0x1_0000, 0x8000),    // pending strafe stop
-        (0x2_0000, 0x1_0000),  // pending forward
-        (0x4_0000, 0x2_0000),  // pending backward
-        (0x8_0000, 0x4_0000),  // pending strafe left
-        (0x10_0000, 0x8_0000), // pending strafe right
-        (CLASSIC_FLYING, wotlk_flag::FLYING),
-        (MOVEMENT_FLAG_SPLINE_ENABLED, wotlk_flag::SPLINE_ENABLED),
-    ];
-    for (shared, wotlk) in moved {
+fn wire_flags_from_classic(classic: u32) -> u32 {
+    let mut flags = classic & UNCHANGED;
+    for (wire, shared) in MOVED_FLAGS {
         if classic & shared != 0 {
-            flags |= wotlk;
+            flags |= wire;
         }
     }
     flags
@@ -149,7 +124,7 @@ pub(crate) fn wotlk_flags_from_classic(classic: u32) -> u32 {
 /// `u32` transport time, the `i8` seat, and a second time under `INTERPOLATED_MOVEMENT`; pitch when
 /// swimming, flying or `ALWAYS_ALLOW_PITCHING`; fall time; the jump under `FALLING` as `zspeed,
 /// sin, cos, xyspeed`; the spline elevation. The flags come back in 1.12.1's bits
-/// ([`classic_flags_from_wotlk`]), the extra flags raw; the transport time is read and dropped.
+/// ([`classic_flags_from_wire`]), the extra flags raw; the transport time is read and dropped.
 pub(crate) fn read_movement_info_wotlk(r: &mut impl Read) -> io::Result<MovementInfo> {
     use crate::wire::{read_packed_guid, read_u16_le, read_u8};
     let flags = read_u32_le(r)?;
@@ -157,7 +132,7 @@ pub(crate) fn read_movement_info_wotlk(r: &mut impl Read) -> io::Result<Movement
     let timestamp = read_u32_le(r)?;
     let position = Vector3d::read(r)?;
     let orientation = read_f32_le(r)?;
-    let transport = if flags & wotlk_flag::ON_TRANSPORT != 0 {
+    let transport = if flags & wire_flag::ON_TRANSPORT != 0 {
         let guid = read_packed_guid(r)?;
         let pos = Vector3d::read(r)?;
         let orientation = read_f32_le(r)?;
@@ -168,22 +143,22 @@ pub(crate) fn read_movement_info_wotlk(r: &mut impl Read) -> io::Result<Movement
             orientation,
             seat: read_u8(r)? as i8,
         };
-        if flags2 & wotlk_flag::FLAG2_INTERPOLATED_MOVEMENT != 0 {
+        if flags2 & legacy_flag2::FLAG2_INTERPOLATED_MOVEMENT != 0 {
             let _transport_time_2 = read_u32_le(r)?;
         }
         Some(pose)
     } else {
         None
     };
-    let pitch = if flags & (wotlk_flag::SWIMMING | wotlk_flag::FLYING) != 0
-        || flags2 & wotlk_flag::FLAG2_ALWAYS_ALLOW_PITCHING != 0
+    let pitch = if flags & (wire_flag::SWIMMING | wire_flag::FLYING) != 0
+        || flags2 & legacy_flag2::FLAG2_ALWAYS_ALLOW_PITCHING != 0
     {
         read_f32_le(r)?
     } else {
         0.0
     };
     let fall_time = read_u32_le(r)?;
-    let jump = if flags & wotlk_flag::FALLING != 0 {
+    let jump = if flags & wire_flag::FALLING != 0 {
         let zspeed = read_f32_le(r)?;
         let cos_angle = read_f32_le(r)?;
         let sin_angle = read_f32_le(r)?;
@@ -196,11 +171,11 @@ pub(crate) fn read_movement_info_wotlk(r: &mut impl Read) -> io::Result<Movement
     } else {
         None
     };
-    if flags & wotlk_flag::SPLINE_ELEVATION != 0 {
+    if flags & wire_flag::SPLINE_ELEVATION != 0 {
         let _ = read_f32_le(r)?;
     }
     Ok(MovementInfo {
-        flags: classic_flags_from_wotlk(flags),
+        flags: classic_flags_from_wire(flags),
         flags2,
         timestamp,
         position,
@@ -387,7 +362,7 @@ impl RelayVerb {
             op::MSG_MOVE_ROOT => Self::Root(true),
             op::MSG_MOVE_UNROOT => Self::Root(false),
             op::MSG_MOVE_UPDATE_CAN_TRANSITION_BETWEEN_SWIM_AND_FLY => Self::SwimFlyTransition(
-                flags2 & wotlk_flag::FLAG2_CAN_TRANSITION_BETWEEN_SWIM_AND_FLY != 0,
+                flags2 & legacy_flag2::FLAG2_CAN_TRANSITION_BETWEEN_SWIM_AND_FLY != 0,
             ),
             _ => Self::Pose,
         }
@@ -427,8 +402,7 @@ pub struct TransportPose {
 /// The body of every `MSG_MOVE_*`, in both directions, and of the teleport ack.
 pub struct MovementInfo {
     pub flags: u32,
-    /// 3.3.5a's extra flags, raw: `ALWAYS_ALLOW_PITCHING` (`0x20`) carries the pitch outside a
-    /// swim or a flight, as a vehicle aims.
+    /// Build 8606 writes only the low byte. Its pitch is controlled by the first word.
     pub flags2: u16,
     pub timestamp: u32,
     pub position: Vector3d,
@@ -446,13 +420,13 @@ pub struct MovementInfo {
 impl MovementInfo {
     /// A 2.4.3 client movement body. The server already knows the active mover.
     pub(crate) fn write_tbc_body(&self, w: &mut Vec<u8>) -> io::Result<()> {
-        let flags = wotlk_flags_from_classic(self.flags);
+        let flags = wire_flags_from_classic(self.flags);
         w.extend_from_slice(&flags.to_le_bytes());
         w.push(self.flags2 as u8);
         w.extend_from_slice(&self.timestamp.to_le_bytes());
         self.position.write(w)?;
         w.extend_from_slice(&self.orientation.to_le_bytes());
-        if flags & wotlk_flag::ON_TRANSPORT != 0 {
+        if flags & wire_flag::ON_TRANSPORT != 0 {
             let transport = self.transport.ok_or_else(|| {
                 io::Error::new(io::ErrorKind::InvalidInput, "missing 8606 transport pose")
             })?;
@@ -461,17 +435,17 @@ impl MovementInfo {
             w.extend_from_slice(&transport.orientation.to_le_bytes());
             w.extend_from_slice(&self.timestamp.to_le_bytes());
         }
-        if flags & (wotlk_flag::SWIMMING | wotlk_flag::FLYING) != 0 {
+        if flags & (wire_flag::SWIMMING | wire_flag::FLYING) != 0 {
             w.extend_from_slice(&self.pitch.to_le_bytes());
         }
         w.extend_from_slice(&self.fall_time.to_le_bytes());
-        if flags & wotlk_flag::FALLING != 0 {
+        if flags & wire_flag::FALLING != 0 {
             let jump = self.jump.unwrap_or_default();
             for value in [jump.zspeed, jump.cos_angle, jump.sin_angle, jump.xy_speed] {
                 w.extend_from_slice(&value.to_le_bytes());
             }
         }
-        if flags & wotlk_flag::SPLINE_ELEVATION != 0 {
+        if flags & wire_flag::SPLINE_ELEVATION != 0 {
             w.extend_from_slice(&0f32.to_le_bytes());
         }
         Ok(())
@@ -480,7 +454,7 @@ impl MovementInfo {
     /// `[packed mover guid][MovementInfo]` in 3.3.5a's layout, the shape every client movement
     /// packet opens with and [`read_movement_info_wotlk`] reads back after the guid. AzerothCore
     /// drops a packet whose guid is not the mover (`MovementHandler.cpp`, `HandleMovementOpcodes`).
-    /// The flags go out in 3.3.5a's bits ([`wotlk_flags_from_classic`]) with the extra flags as
+    /// The flags go out in 3.3.5a's bits ([`wire_flags_from_classic`]) with the extra flags as
     /// held; the transport time is the move's own, and the seat is `-1`, no vehicle seat.
     pub(super) fn write(&self, mover: u64, w: &mut Vec<u8>) {
         crate::wire::write_packed_guid(mover, w).expect("a Vec write cannot fail");
@@ -489,7 +463,7 @@ impl MovementInfo {
 
     /// The `MovementInfo` alone, as an ack carries it after its own guid and counter.
     pub(super) fn write_body(&self, w: &mut Vec<u8>) {
-        let flags = wotlk_flags_from_classic(self.flags);
+        let flags = wire_flags_from_classic(self.flags);
         w.extend_from_slice(&flags.to_le_bytes());
         w.extend_from_slice(&self.flags2.to_le_bytes());
         w.extend_from_slice(&self.timestamp.to_le_bytes());
@@ -498,7 +472,7 @@ impl MovementInfo {
         w.extend_from_slice(&self.position.z.to_le_bytes());
         w.extend_from_slice(&self.orientation.to_le_bytes());
         // Each conditional tail must travel with its flag or the server's reader desyncs.
-        if flags & wotlk_flag::ON_TRANSPORT != 0 {
+        if flags & wire_flag::ON_TRANSPORT != 0 {
             let t = self.transport.unwrap_or(TransportPose {
                 guid: 0,
                 pos: Vector3d {
@@ -517,20 +491,20 @@ impl MovementInfo {
             w.extend_from_slice(&self.timestamp.to_le_bytes());
             w.push(t.seat as u8);
         }
-        if flags & (wotlk_flag::SWIMMING | wotlk_flag::FLYING) != 0
-            || self.flags2 & wotlk_flag::FLAG2_ALWAYS_ALLOW_PITCHING != 0
+        if flags & (wire_flag::SWIMMING | wire_flag::FLYING) != 0
+            || self.flags2 & legacy_flag2::FLAG2_ALWAYS_ALLOW_PITCHING != 0
         {
             w.extend_from_slice(&self.pitch.to_le_bytes());
         }
         w.extend_from_slice(&self.fall_time.to_le_bytes());
-        if flags & wotlk_flag::FALLING != 0 {
+        if flags & wire_flag::FALLING != 0 {
             let j = self.jump.unwrap_or_default();
             w.extend_from_slice(&j.zspeed.to_le_bytes());
             w.extend_from_slice(&j.cos_angle.to_le_bytes());
             w.extend_from_slice(&j.sin_angle.to_le_bytes());
             w.extend_from_slice(&j.xy_speed.to_le_bytes());
         }
-        if flags & wotlk_flag::SPLINE_ELEVATION != 0 {
+        if flags & wire_flag::SPLINE_ELEVATION != 0 {
             w.extend_from_slice(&0f32.to_le_bytes());
         }
     }
@@ -559,6 +533,69 @@ mod tests {
             jump: None,
             flags2: 0,
         }
+    }
+
+    #[test]
+    fn tbc_observer_relays_use_one_extra_byte_and_keep_the_native_pose() {
+        use crate::messages::{opcode, update_object::tbc::movement_relay};
+        use crate::SessionEvent;
+        let mut movement = info(CLASSIC_FLYING | CLASSIC_CAN_FLY | CLASSIC_ASCENDING);
+        movement.flags2 = 0x20;
+        let mut packet = vec![1, 7]; // packed unit GUID
+        movement.write_tbc_body(&mut packet).unwrap();
+        assert_eq!(packet.len(), 2 + 4 + 1 + 4 + 16 + 4 + 4);
+        assert_eq!(&packet[2..6], &0x0340_0000u32.to_le_bytes());
+        assert_eq!(packet[6], 0x20);
+        for (op, expected) in [
+            (opcode::MSG_MOVE_START_PITCH_UP, RelayVerb::Pose),
+            (opcode::MSG_MOVE_START_PITCH_DOWN, RelayVerb::Pose),
+            (opcode::MSG_MOVE_STOP_PITCH, RelayVerb::Pose),
+            (opcode::MSG_MOVE_SET_RUN_MODE, RelayVerb::Pose),
+            (opcode::MSG_MOVE_SET_WALK_MODE, RelayVerb::Pose),
+            (opcode::MSG_MOVE_START_ASCEND, RelayVerb::Pose),
+            (opcode::MSG_MOVE_STOP_ASCEND, RelayVerb::Pose),
+            (opcode::MSG_MOVE_START_DESCEND, RelayVerb::Pose),
+            (opcode::MSG_MOVE_UPDATE_CAN_FLY, RelayVerb::Pose),
+            (opcode::MSG_MOVE_HOVER, RelayVerb::Pose),
+            (opcode::MSG_MOVE_FEATHER_FALL, RelayVerb::Pose),
+            (opcode::MSG_MOVE_WATER_WALK, RelayVerb::Pose),
+            (opcode::MSG_MOVE_TELEPORT, RelayVerb::Teleport),
+            (opcode::MSG_MOVE_ROOT, RelayVerb::Root(true)),
+            (opcode::MSG_MOVE_UNROOT, RelayVerb::Root(false)),
+        ] {
+            assert!(
+                matches!(movement_relay(op, &packet).unwrap(),
+                    Some(SessionEvent::UnitMove { guid: 7, flags, pitch, time: 12345, verb, .. })
+                    if flags == movement.flags && pitch == movement.pitch && verb == expected
+                ),
+                "opcode {op:#x}"
+            );
+        }
+        // 0x34a is an unrelated arena opcode in 8606.
+        assert!(movement_relay(0x34a, &packet).unwrap().is_none());
+        packet.push(0);
+        assert!(movement_relay(opcode::MSG_MOVE_START_ASCEND, &packet).is_err());
+    }
+
+    #[test]
+    fn tbc_transport_uses_a_full_guid_without_a_vehicle_seat_or_pitch_tail() {
+        use crate::messages::{opcode, update_object::tbc::movement_relay};
+        let mut movement = info(MOVEMENT_FLAG_ON_TRANSPORT);
+        movement.flags2 = 0x20;
+        movement.transport = Some(TransportPose {
+            guid: 0x0123_4567_89ab_cdef,
+            pos: movement.position,
+            orientation: 0.25,
+            seat: -1,
+        });
+        let mut packet = vec![1, 7];
+        movement.write_tbc_body(&mut packet).unwrap();
+        assert_eq!(packet.len(), 2 + 4 + 1 + 4 + 16 + 8 + 16 + 4 + 4);
+        assert!(
+            matches!(movement_relay(opcode::MSG_MOVE_HEARTBEAT, &packet).unwrap(),
+            Some(crate::SessionEvent::UnitMove { transport, flags, pitch: 0.0, fall_time: 42, .. })
+            if transport == movement.transport && flags == MOVEMENT_FLAG_ON_TRANSPORT)
+        );
     }
 
     /// Write, then read back the way the server does: the packed guid, then 3.3.5a's info.
@@ -594,31 +631,31 @@ mod tests {
     }
 
     #[test]
-    fn every_shared_flag_maps_to_wotlk_and_back() {
-        // Every bit `classic_flags_from_wotlk` can produce survives the round trip.
+    fn tbc_movement_flags_round_trip_through_the_shared_layout() {
+        // Every bit `classic_flags_from_wire` can produce survives the round trip.
         for bit in 0..32 {
-            let wotlk = 1u32 << bit;
-            let classic = classic_flags_from_wotlk(wotlk);
+            let wire = 1u32 << bit;
+            let classic = classic_flags_from_wire(wire);
             if classic == 0 {
                 continue;
             }
             assert_eq!(
-                classic_flags_from_wotlk(wotlk_flags_from_classic(classic)),
+                classic_flags_from_wire(wire_flags_from_classic(classic)),
                 classic,
-                "1.12.1 bits {classic:#x} (3.3.5a {wotlk:#x})"
+                "engine {classic:#x}, wire {wire:#x}"
             );
-            assert_eq!(wotlk_flags_from_classic(classic), wotlk, "{classic:#x}");
+            assert_eq!(wire_flags_from_classic(classic), wire, "{classic:#x}");
         }
-        assert_eq!(wotlk_flags_from_classic(MOVEMENT_FLAG_JUMPING), 0x1000);
-        assert_eq!(wotlk_flags_from_classic(MOVEMENT_FLAG_ON_TRANSPORT), 0x200);
-        assert_eq!(wotlk_flags_from_classic(0x1000), 0x800, "root");
-        assert_eq!(wotlk_flags_from_classic(CLASSIC_ASCENDING), 0x40_0000);
-        assert_eq!(wotlk_flags_from_classic(CLASSIC_DESCENDING), 0x80_0000);
-        assert_eq!(wotlk_flags_from_classic(CLASSIC_CAN_FLY), 0x100_0000);
-        assert_eq!(wotlk_flags_from_classic(CLASSIC_FLYING), 0x200_0000);
-        assert_eq!(wotlk_flags_from_classic(CLASSIC_PENDING_ROOT), 0x10_0000);
+        assert_eq!(wire_flags_from_classic(MOVEMENT_FLAG_JUMPING), 0x1000);
+        assert_eq!(wire_flags_from_classic(MOVEMENT_FLAG_ON_TRANSPORT), 0x200);
+        assert_eq!(wire_flags_from_classic(0x1000), 0x800, "root");
+        assert_eq!(wire_flags_from_classic(CLASSIC_ASCENDING), 0x40_0000);
+        assert_eq!(wire_flags_from_classic(CLASSIC_DESCENDING), 0x80_0000);
+        assert_eq!(wire_flags_from_classic(CLASSIC_CAN_FLY), 0x100_0000);
+        assert_eq!(wire_flags_from_classic(CLASSIC_FLYING), 0x200_0000);
+        assert_eq!(wire_flags_from_classic(CLASSIC_PENDING_ROOT), 0x10_0000);
         assert_eq!(
-            classic_flags_from_wotlk(0x40_0000),
+            classic_flags_from_wire(0x40_0000),
             CLASSIC_ASCENDING,
             "not 1.12.1's spline bit"
         );

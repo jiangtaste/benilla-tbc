@@ -95,13 +95,16 @@ pub(crate) fn load_spell_icon_map(chain: &mut Chain) -> Result<HashMap<u32, Stri
     Ok(icons)
 }
 
-/// An id → name schema of `cols` four-byte columns (a string column is one offset); the other
-/// locale slots and the locale flag mask stay anonymous `cN` columns.
+/// A localized name occupies sixteen offsets followed by its flags. Build 8606
+/// keeps these offsets in place, so all sixteen must be decoded as string references.
 pub(crate) fn id_name_schema(what: &str, name_col: usize, cols: usize) -> Schema {
     let mut s = Schema::new(what);
     for i in 0..cols {
-        if i == name_col {
-            s.add_field(SchemaField::new("Name", FieldType::String));
+        if (name_col..name_col + 16).contains(&i) {
+            s.add_field(SchemaField::new(
+                format!("Name{}", i - name_col),
+                FieldType::String,
+            ));
         } else {
             s.add_field(SchemaField::new(format!("c{i}"), FieldType::UInt32));
         }
@@ -124,9 +127,38 @@ pub(crate) fn load_id_name_map(
     let rs = parse(&bytes, schema, &what)?;
     let mut out = HashMap::with_capacity(rs.records().len());
     for r in rs.records() {
-        if let (Some(id), Some(name)) = (u32_at(r, 0), str_at(&rs, r, name_col)) {
+        if let (Some(id), Some(name)) = (u32_at(r, 0), localized_str(chain, &rs, r, name_col)) {
             out.insert(id, name);
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires a zhCN 8606 installation in BENILLA_TBC_LOCAL_DATA"]
+    fn tbc_quest_and_interface_tables_read_the_installed_language() {
+        let mut chain = Chain::open_tbc_data(None).unwrap();
+        assert_eq!(chain.locale().script_name(), "zhCN");
+        let tags = crate::load_quest_tag_names(&mut chain).unwrap();
+        let headers = crate::load_quest_header_names(&mut chain).unwrap();
+        assert_eq!(tags.len(), 9);
+        assert!(tags.resolve(1).is_some_and(|text| !text.is_ascii()));
+        assert!(headers.resolve(-21).is_some_and(|text| !text.is_ascii()));
+
+        let houses = crate::load_auction_houses(&mut chain).unwrap();
+        assert!(houses.get(1).is_some_and(|h| !h.name.is_ascii()));
+        let packages = crate::load_packages(&mut chain).unwrap();
+        assert!(packages.iter().any(|p| !p.name.is_empty()));
+
+        let tips = crate::load_game_tips(&mut chain).unwrap();
+        assert!(tips.get(0).is_some_and(|text| !text.is_ascii()));
+        let messages = crate::load_server_messages_catalog(&mut chain).unwrap();
+        assert_eq!(messages.len(), 5);
+        assert!(!messages.text(1).unwrap().is_ascii());
+        assert_eq!(messages.compose(3, "maintenance"), "maintenance");
+    }
 }

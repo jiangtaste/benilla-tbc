@@ -10,8 +10,7 @@ fn main() -> anyhow::Result<()> {
     let ext = std::env::args()
         .nth(2)
         .map(|e| format!(".{}", e.to_lowercase()));
-    let data = benilla_formats::wow_data().expect("no WoW install found (set $WOW_DATA)");
-    let chain = benilla_formats::open_chain(&data)?;
+    let chain = benilla_formats::Chain::open_tbc_data(None)?;
     for e in chain.list()? {
         let lower = e.name.to_lowercase();
         if lower.contains(&pat) && ext.as_ref().is_none_or(|x| lower.ends_with(x)) {

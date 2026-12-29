@@ -147,14 +147,14 @@ pub use char_services::{
     CharChangeReq, CharChangeResult, CharRenameResult, DeclinedNamesResult,
 };
 pub use chat::{
-    chat_tag, wotlk_chat_type_shared, ChatMessage, CHAT_MSG_ACHIEVEMENT, CHAT_MSG_AFK,
-    CHAT_MSG_BATTLEGROUND, CHAT_MSG_BATTLEGROUND_LEADER, CHAT_MSG_BG_SYSTEM_ALLIANCE,
-    CHAT_MSG_BG_SYSTEM_HORDE, CHAT_MSG_BG_SYSTEM_NEUTRAL, CHAT_MSG_CHANNEL, CHAT_MSG_DND,
-    CHAT_MSG_EMOTE, CHAT_MSG_FILTERED, CHAT_MSG_GUILD, CHAT_MSG_GUILD_ACHIEVEMENT,
-    CHAT_MSG_IGNORED, CHAT_MSG_MONSTER_EMOTE, CHAT_MSG_MONSTER_SAY, CHAT_MSG_MONSTER_WHISPER,
-    CHAT_MSG_MONSTER_YELL, CHAT_MSG_OFFICER, CHAT_MSG_PARTY, CHAT_MSG_PARTY_LEADER, CHAT_MSG_RAID,
-    CHAT_MSG_RAID_BOSS_EMOTE, CHAT_MSG_RAID_BOSS_WHISPER, CHAT_MSG_RAID_LEADER,
-    CHAT_MSG_RAID_WARNING, CHAT_MSG_SAY, CHAT_MSG_SYSTEM, CHAT_MSG_WHISPER,
+    chat_tag, tbc_chat_type, tbc_chat_type_shared, wotlk_chat_type_shared, ChatMessage,
+    CHAT_MSG_ACHIEVEMENT, CHAT_MSG_AFK, CHAT_MSG_BATTLEGROUND, CHAT_MSG_BATTLEGROUND_LEADER,
+    CHAT_MSG_BG_SYSTEM_ALLIANCE, CHAT_MSG_BG_SYSTEM_HORDE, CHAT_MSG_BG_SYSTEM_NEUTRAL,
+    CHAT_MSG_CHANNEL, CHAT_MSG_DND, CHAT_MSG_EMOTE, CHAT_MSG_FILTERED, CHAT_MSG_GUILD,
+    CHAT_MSG_GUILD_ACHIEVEMENT, CHAT_MSG_IGNORED, CHAT_MSG_MONSTER_EMOTE, CHAT_MSG_MONSTER_SAY,
+    CHAT_MSG_MONSTER_WHISPER, CHAT_MSG_MONSTER_YELL, CHAT_MSG_OFFICER, CHAT_MSG_PARTY,
+    CHAT_MSG_PARTY_LEADER, CHAT_MSG_RAID, CHAT_MSG_RAID_BOSS_EMOTE, CHAT_MSG_RAID_BOSS_WHISPER,
+    CHAT_MSG_RAID_LEADER, CHAT_MSG_RAID_WARNING, CHAT_MSG_SAY, CHAT_MSG_SYSTEM, CHAT_MSG_WHISPER,
     CHAT_MSG_WHISPER_INFORM, CHAT_MSG_YELL, MACRO_EXPANDED_TYPES,
 };
 pub use chat::{
@@ -287,13 +287,14 @@ pub use notices::{
     RWhoisAccount, RealmSplit, ServerFirstAchievement, WorldNotice,
 };
 pub use opcode_names::opcode_name;
+pub(crate) use opcode_names::tbc_opcode_name;
 pub use packet::{
     CreatureQueryInfo, GameClock, ItemQueryRecord, MonsterMoveFacing, NameQueryMiss, ServerPacket,
     SplineAnimation, SplineArc, SplineCycle,
 };
 pub use page_text::page_text_query;
-pub(crate) use parse::read_creature_query_response_tbc;
 pub use parse::{parse_auth_response_wotlk, parse_server, parse_server_with_tail};
+pub(crate) use parse::{parse_tbc_control, read_creature_query_response_tbc};
 pub use pet::pet_cast_spell_tbc;
 pub(crate) use pet::read_pet_spells_tbc;
 pub use pet::{
@@ -355,9 +356,10 @@ pub use spellbook::SpellCooldown;
 pub use spells::{
     cancel_aura, cancel_cast, cast_spell, cast_spell_at_dest, cast_spell_at_source,
     cast_spell_corpse, cast_spell_gameobject, cast_spell_glyph, cast_spell_item,
-    cast_spell_trade_item, dismiss_critter, wotlk_cast_fail_shared, CastCounter, CastOutcome,
-    CastRunes, CorpseTarget, DestLocSpellCast, ResumeCastBar, SpellCastTargets, SpellChainTargets,
-    SpellGo, SpellStart, TargetPoint, WOTLK_CAST_FAIL_KEYS,
+    cast_spell_trade_item, dismiss_critter, tbc_cast_fail_shared, wotlk_cast_fail_shared,
+    CastCounter, CastOutcome, CastRunes, CorpseTarget, DestLocSpellCast, ResumeCastBar,
+    SpellCastTargets, SpellChainTargets, SpellGo, SpellStart, TargetPoint, TBC_CAST_FAIL_KEYS,
+    WOTLK_CAST_FAIL_KEYS,
 };
 pub(crate) use stable::read_list_stabled_pets_tbc;
 pub use stable::{

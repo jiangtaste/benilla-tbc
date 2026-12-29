@@ -670,9 +670,41 @@ fn end_event(reason: u8) -> &'static str {
 /// `AttributesEx` bit 2, the channel test the resume handler applies (`0x80215e`).
 const ATTR_EX_CHANNELED_1: u32 = 0x4;
 
-/// A local cancel's end event by the 12340 wire reason its caller passes to `0x806200`.
-fn cancel_event(reason: u8) -> &'static str {
-    end_event(benilla_protocol::messages::wotlk_cast_fail_shared(reason))
+/// Local prediction records a wire reason too. Movement interrupts a cast.
+/// Escape, changing pets and stopping a wand cancel it quietly.
+pub(crate) fn cancel_reason(moved: bool, tbc: bool) -> u8 {
+    match (tbc, moved) {
+        (true, true) => 0x25,
+        (true, false) => 0x19,
+        (false, true) => 0x28,
+        (false, false) => 0x1b,
+    }
+}
+
+fn cancel_event(reason: u8, tbc: bool) -> &'static str {
+    let shared = if tbc {
+        benilla_protocol::messages::tbc_cast_fail_shared(reason)
+    } else {
+        benilla_protocol::messages::wotlk_cast_fail_shared(reason)
+    };
+    end_event(shared)
+}
+
+#[test]
+fn tbc_cancels_match_the_server_interrupt_and_quiet_reasons() {
+    for tbc in [true, false] {
+        assert_eq!(
+            cancel_event(cancel_reason(true, tbc), tbc),
+            "UNIT_SPELLCAST_INTERRUPTED"
+        );
+        assert_eq!(
+            cancel_event(cancel_reason(false, tbc), tbc),
+            "UNIT_SPELLCAST_FAILED_QUIET"
+        );
+    }
+    assert_eq!(cancel_reason(true, true), 0x25);
+    assert_eq!(cancel_reason(false, true), 0x19);
+    assert_eq!(cancel_event(0x28, true), "UNIT_SPELLCAST_FAILED");
 }
 
 /// The spell's `(name, rank)`, `("", "")` for an id with no row.
@@ -1098,7 +1130,7 @@ fn edge_system(
                 caster,
                 run.spell_id,
                 run.cast_count,
-                cancel_event(reason),
+                cancel_event(reason, crate::ui_script::is_tbc()),
             );
         }
         CastBarEdge::Delayed { caster, delay_ms } => {

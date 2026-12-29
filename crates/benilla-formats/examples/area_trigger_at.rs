@@ -14,8 +14,7 @@ fn main() -> anyhow::Result<()> {
     if args.is_empty() {
         anyhow::bail!("usage: area_trigger_at <id|map:N>...");
     }
-    let data = benilla_formats::wow_data().expect("no WoW install found (set $WOW_DATA)");
-    let mut chain = benilla_formats::open_chain(&data)?;
+    let mut chain = benilla_formats::Chain::open_tbc_data(None)?;
     let cat = benilla_formats::load_area_trigger_catalog(&mut chain)?;
     println!("AreaTrigger.dbc — {} rows\n", cat.len());
 

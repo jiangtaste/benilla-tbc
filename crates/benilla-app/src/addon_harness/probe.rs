@@ -9,7 +9,6 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use benilla_ui::script::UiScript;
 use benilla_ui::toc::Toc;
 
 /// One addon, loaded and asked.
@@ -40,7 +39,7 @@ pub enum Step {
     /// Lua to evaluate against the VM as it stands.
     Eval(String),
     /// Move the cursor to `(x, y)` in UI units (y-up from the bottom-left), firing the real
-    /// `OnLeave`/`OnEnter` pair as [`UiScript::mouse_move`] does for the app.
+    /// `OnLeave`/`OnEnter` pair as [`benilla_ui::script::UiScript::mouse_move`] does for the app.
     Mouse(f32, f32),
     /// Advance one `OnUpdate` frame of `secs`; the answer is what the tick raised, or `no errors`.
     Tick(f32),
@@ -57,7 +56,7 @@ pub fn probe(root: &Path, name: &str, steps: &[Step]) -> Option<ProbeOutcome> {
 
     let (_, installed, registry) = super::corpus(root);
 
-    let mut script = match UiScript::new() {
+    let mut script = match super::new_vm() {
         Ok(s) => s,
         Err(e) => {
             return Some(ProbeOutcome {

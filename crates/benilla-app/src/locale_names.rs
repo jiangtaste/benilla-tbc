@@ -20,8 +20,12 @@ static NAMES: OnceLock<Names> = OnceLock::new();
 /// Load the names once for a locale that is not enUS, and hand the script layer its copy.
 pub(crate) fn boot(locale: &ClientLocale, tbc_chain: Option<&Chain>) {
     // The `|3` rule's tables load on the first word that needs them (`0x7e0a6a`).
-    benilla_ui::declension::set_loader(|| {
-        let mut chain = Chain::open(&benilla_formats::wow_data()?).ok()?;
+    let mounted = tbc_chain.cloned();
+    benilla_ui::declension::set_loader(move || {
+        let mut chain = match &mounted {
+            Some(chain) => chain.clone(),
+            None => Chain::open(&benilla_formats::wow_data()?).ok()?,
+        };
         declined_words(&mut chain)
     });
     if locale.index == 0 {

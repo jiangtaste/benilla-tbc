@@ -563,7 +563,13 @@ fn notification(text: &str, errors: &mut dyn TextSink) -> Option<ChatEvent> {
     let kind = route
         .chat
         .and_then(|t| u8::try_from(t).ok())
-        .and_then(benilla_protocol::messages::wotlk_chat_type_shared)
+        .and_then(|wire| {
+            if crate::ui_script::is_tbc() {
+                benilla_protocol::messages::tbc_chat_type_shared(wire)
+            } else {
+                benilla_protocol::messages::wotlk_chat_type_shared(wire)
+            }
+        })
         .and_then(super::event::kind_of_wire);
     kind.map(|kind| ChatEvent::text_only(kind, route.text.to_string()))
 }

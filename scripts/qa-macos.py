@@ -105,11 +105,19 @@ def main():
     root = Path(__file__).resolve().parents[1]
     op, *args = sys.argv[1:] or ["play"]
     if op == "play" and not args:
-        port = os.environ.get("BENILLA_TBC_AUTH_PORT")
-        if port != "23724":
-            sys.exit("Expected isolated QA auth port 23724")
-        # Interactive login reads WOW_HOST. Keep it on the same realm as auto-login.
-        os.environ["WOW_HOST"] = f"127.0.0.1:{port}"
+        # QA never inherits a different realm from a shared-engine session.
+        # Let the client supply its standard port for an interactive run.
+        os.environ.pop("WOW_HOST", None)
+        for name in ("BENILLA_TBC_AUTH_PORT", "BENILLA_TBC_WORLD_PORT"):
+            port = os.environ.get(name)
+            if port is not None and not (len(port) <= 5 and port.isascii() and port.isdecimal()
+                                         and 0 < int(port) <= 65535):
+                sys.exit(f"{name} must be a decimal port in 1..65535")
+        auth = os.environ.get("BENILLA_TBC_AUTH_PORT")
+        if auth is not None:
+            os.environ["WOW_HOST"] = f"127.0.0.1:{auth}"
+        elif "BENILLA_TBC_CHARACTER" in os.environ:
+            sys.exit("Set BENILLA_TBC_AUTH_PORT explicitly for QA auto-login")
         # Keep isolated clients silent without touching the user's game settings.
         if os.environ.get("BENILLA_QA_AUDIO") != "1":
             os.environ["WOW_NOSOUND"] = "1"

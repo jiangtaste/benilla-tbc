@@ -74,8 +74,8 @@ impl Plugin for NetPlugin {
         let tbc = app
             .world_mut()
             .remove_resource::<crate::TbcSceneConnection>();
-        let tbc_login = app.world().contains_resource::<io::LocalTbcLogin>();
-        if !self.connect && tbc.is_none() && !tbc_login {
+        let tbc_login = app.world().get_resource::<io::LocalTbcLogin>().copied();
+        if !self.connect && tbc.is_none() && tbc_login.is_none() {
             app.insert_resource(NetOffline);
         }
         let handles = io::spawn_net(self.connect, tbc, tbc_login);

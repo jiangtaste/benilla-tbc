@@ -151,8 +151,7 @@ fn wet_cells(lq: &LiquidMesh) -> Vec<([f32; 4], f32)> {
 }
 
 fn main() -> anyhow::Result<()> {
-    let data = benilla_formats::wow_data().expect("no WoW install found (set $WOW_DATA)");
-    let mut chain = benilla_formats::open_chain(&data)?;
+    let mut chain = benilla_formats::Chain::open_tbc_data(None)?;
 
     // ---- pass 1: every WMO actually placed in the world, and where. ------------------------
     let mut placed: BTreeMap<String, Vec<Site>> = BTreeMap::new();

@@ -111,8 +111,7 @@ fn main() -> anyhow::Result<()> {
     // Pairs within this gap; the default is wide enough to show near misses too.
     let gap: f32 = args.next().map_or(Ok(0.05), |g| g.parse())?;
 
-    let data = benilla_formats::wow_data().expect("no WoW install found (set $WOW_DATA)");
-    let mut chain = benilla_formats::open_chain(&data)?;
+    let mut chain = benilla_formats::Chain::open_tbc_data(None)?;
     let path = if pat.to_lowercase().ends_with(".wmo") {
         pat.clone()
     } else {

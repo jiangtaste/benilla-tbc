@@ -41,8 +41,7 @@ fn main() -> anyhow::Result<()> {
     let y: f32 = args.next().ok_or_else(usage)?.parse()?;
     let radius: f32 = args.next().map_or(Ok(30.0), |r| r.parse())?;
 
-    let data = benilla_formats::wow_data().expect("no WoW install found (set $WOW_DATA)");
-    let mut chain = benilla_formats::open_chain(&data)?;
+    let mut chain = benilla_formats::Chain::open_tbc_data(None)?;
     // One tile of slack: a shoreline pin sits on a tile seam as often as not.
     let tiles = benilla_formats::load_tiles_around(&mut chain, &map, x, y, 1)?;
     let chunks: Vec<ChunkMesh> = tiles.into_iter().flat_map(|(_, t)| t.chunks).collect();

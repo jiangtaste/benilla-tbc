@@ -28,8 +28,7 @@ fn main() -> anyhow::Result<()> {
     let y: f32 = args.next().ok_or_else(usage)?.parse()?;
     let radius: i32 = args.next().map_or(Ok(8), |r| r.parse())?;
 
-    let data = benilla_formats::wow_data().expect("no WoW install found (set $WOW_DATA)");
-    let mut chain = benilla_formats::open_chain(&data)?;
+    let mut chain = benilla_formats::Chain::open_tbc_data(None)?;
 
     let mut tiles: HashMap<(u32, u32), Option<TileMesh>> = HashMap::new();
     let mut flag_at = |chain: &mut _, sx: f32, sy: f32| -> Option<bool> {

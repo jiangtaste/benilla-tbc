@@ -675,6 +675,74 @@ fn add_compare_delta(
     Ok(())
 }
 
+/// Tooltips for dungeon finder rewards and the quest tracker's usable items.
+pub(super) fn install_later_item_methods(lua: &Lua, m: &Table) -> mlua::Result<()> {
+    // GameTooltip:SetLFGDungeonReward(dungeonID, index) (`0x630a80`) and
+    // :SetLFGCompletionReward(index) (`0x630b90`): a dungeon finder reward item by entry, its
+    // count as the link-info stack; no reward leaves the tooltip as it was.
+    m.set(
+        "SetLFGDungeonReward",
+        lua.create_function(|lua, (this, id, index): (Table, Value, Value)| {
+            let usage = "Usage: Tooltip:SetLFGDungeonReward(dungeonID, lootIndex)";
+            let id = crate::script::binding_abi::number_arg(lua, id, usage)?;
+            let index = crate::script::binding_abi::number_arg(lua, index, usage)?;
+            let item = {
+                let model = lua
+                    .app_data_ref::<crate::script::ModelCell>()
+                    .expect("model app_data");
+                crate::script::lfg::with(&model, |lfg| {
+                    lfg.catalog.dungeon(id).and_then(|d| {
+                        let slot = (d.id as u32 & 0xff_ffff) | ((d.type_id as u32) << 24);
+                        lfg.reward_item(slot, i64::from(index) - 1)
+                    })
+                })
+            };
+            match item {
+                Some(it) => render_reward(lua, &this, it.item, it.count),
+                None => Ok(()),
+            }
+        })?,
+    )?;
+    m.set(
+        "SetLFGCompletionReward",
+        lua.create_function(|lua, (this, index): (Table, Value)| {
+            let index = crate::script::binding_abi::number_arg(
+                lua,
+                index,
+                "Usage: Tooltip:SetLFGCompletionReward(lootIndex)",
+            )?;
+            let item = {
+                let model = lua
+                    .app_data_ref::<crate::script::ModelCell>()
+                    .expect("model app_data");
+                crate::script::lfg::with(&model, |lfg| {
+                    usize::try_from(index - 1)
+                        .ok()
+                        .and_then(|i| lfg.reward.items.get(i).copied())
+                })
+            };
+            match item {
+                Some(it) => render_reward(lua, &this, it.item, it.count),
+                None => Ok(()),
+            }
+        })?,
+    )?;
+
+    // GameTooltip:SetQuestLogSpecialItem(index) (`0x630990`): the quest's special item instance.
+    m.set(
+        "SetQuestLogSpecialItem",
+        lua.create_function(|lua, (this, index): (Table, Value)| {
+            let index = super::binding_abi::number_arg(
+                lua,
+                index,
+                "Usage: GameTooltip:SetQuestLogSpecialItem(index)",
+            )?;
+            super::quest_watch::set_tooltip_item(lua, &this, index)
+        })?,
+    )?;
+    Ok(())
+}
+
 /// Register the item content channels into the GameTooltip kind method table.
 pub(super) fn install_methods(lua: &Lua, m: &Table) -> mlua::Result<()> {
     socket_tips::install(lua, m)?;
@@ -868,57 +936,6 @@ pub(super) fn install_methods(lua: &Lua, m: &Table) -> mlua::Result<()> {
         })?,
     )?;
 
-    // GameTooltip:SetLFGDungeonReward(dungeonID, index) (`0x630a80`) and
-    // :SetLFGCompletionReward(index) (`0x630b90`): a dungeon finder reward item by entry, its
-    // count as the link-info stack; no reward leaves the tooltip as it was.
-    m.set(
-        "SetLFGDungeonReward",
-        lua.create_function(|lua, (this, id, index): (Table, Value, Value)| {
-            let usage = "Usage: Tooltip:SetLFGDungeonReward(dungeonID, lootIndex)";
-            let id = crate::script::binding_abi::number_arg(lua, id, usage)?;
-            let index = crate::script::binding_abi::number_arg(lua, index, usage)?;
-            let item = {
-                let model = lua
-                    .app_data_ref::<crate::script::ModelCell>()
-                    .expect("model app_data");
-                crate::script::lfg::with(&model, |lfg| {
-                    lfg.catalog.dungeon(id).and_then(|d| {
-                        let slot = (d.id as u32 & 0xff_ffff) | ((d.type_id as u32) << 24);
-                        lfg.reward_item(slot, i64::from(index) - 1)
-                    })
-                })
-            };
-            match item {
-                Some(it) => render_reward(lua, &this, it.item, it.count),
-                None => Ok(()),
-            }
-        })?,
-    )?;
-    m.set(
-        "SetLFGCompletionReward",
-        lua.create_function(|lua, (this, index): (Table, Value)| {
-            let index = crate::script::binding_abi::number_arg(
-                lua,
-                index,
-                "Usage: Tooltip:SetLFGCompletionReward(lootIndex)",
-            )?;
-            let item = {
-                let model = lua
-                    .app_data_ref::<crate::script::ModelCell>()
-                    .expect("model app_data");
-                crate::script::lfg::with(&model, |lfg| {
-                    usize::try_from(index - 1)
-                        .ok()
-                        .and_then(|i| lfg.reward.items.get(i).copied())
-                })
-            };
-            match item {
-                Some(it) => render_reward(lua, &this, it.item, it.count),
-                None => Ok(()),
-            }
-        })?,
-    )?;
-
     // GameTooltip:SetHyperlink(link) (`0x62dae0`), the chat-link tooltip (`ItemRef.lua`): the first
     // link kind the text holds, tried in the reference's order; a shown tooltip clicked on what it
     // holds hides. Any other text raises. Deviation: `dance:` does nothing, as dance studio is left
@@ -1058,19 +1075,6 @@ pub(super) fn install_methods(lua: &Lua, m: &Table) -> mlua::Result<()> {
                 ]))
             },
         )?,
-    )?;
-
-    // GameTooltip:SetQuestLogSpecialItem(index) (`0x630990`): the quest's special item instance.
-    m.set(
-        "SetQuestLogSpecialItem",
-        lua.create_function(|lua, (this, index): (Table, Value)| {
-            let index = super::binding_abi::number_arg(
-                lua,
-                index,
-                "Usage: GameTooltip:SetQuestLogSpecialItem(index)",
-            )?;
-            super::quest_watch::set_tooltip_item(lua, &this, index)
-        })?,
     )?;
 
     // GameTooltip:SetBagItem(bag, slot) -> hasCooldown, repairCost (`0x62f420`): the real-instance

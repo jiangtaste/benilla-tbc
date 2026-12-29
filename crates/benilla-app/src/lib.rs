@@ -272,10 +272,17 @@ pub fn run(build: BuildId) -> AppExit {
                     locale,
                     connection: None,
                     realm: None,
-                    interactive: false,
+                    login: None,
                 }),
             );
         }
+        let login = match net::io::LocalTbcLogin::from_env() {
+            Ok(login) => login,
+            Err(err) => {
+                eprintln!("8606 network configuration: {err:#}");
+                return AppExit::error();
+            }
+        };
         if std::env::var_os("BENILLA_TBC_CHARACTER").is_none() {
             return launch(
                 build,
@@ -285,11 +292,11 @@ pub fn run(build: BuildId) -> AppExit {
                     locale,
                     connection: None,
                     realm: None,
-                    interactive: true,
+                    login: Some(login),
                 }),
             );
         }
-        return match tbc_local_connection(locale) {
+        return match tbc_local_connection(login, locale) {
             Ok((connection, realm)) => launch(
                 build,
                 None,
@@ -298,7 +305,7 @@ pub fn run(build: BuildId) -> AppExit {
                     locale,
                     connection: Some(connection),
                     realm: Some(realm),
-                    interactive: false,
+                    login: None,
                 }),
             ),
             Err(err) => {
@@ -312,6 +319,7 @@ pub fn run(build: BuildId) -> AppExit {
 
 /// Connect to the local development realm, which is configured without a reference-binary check.
 fn tbc_local_connection(
+    login: net::io::LocalTbcLogin,
     locale: &str,
 ) -> anyhow::Result<(TbcSceneConnection, benilla_protocol::RealmInfo)> {
     use anyhow::{ensure, Context};
@@ -319,11 +327,8 @@ fn tbc_local_connection(
     let user = std::env::var("BENILLA_TBC_USER").context("missing local test account")?;
     let pass = std::env::var("BENILLA_TBC_PASS").context("missing local test password")?;
     let name = std::env::var("BENILLA_TBC_CHARACTER").context("missing local test character")?;
-    let port = std::env::var("BENILLA_TBC_AUTH_PORT")
-        .unwrap_or_else(|_| "13724".into())
-        .parse::<u16>()?;
     let logon = benilla_protocol::logon_tbc(
-        &format!("127.0.0.1:{port}"),
+        &login.auth.to_string(),
         &user,
         &pass,
         benilla_formats::packed_locale(locale),
@@ -333,7 +338,7 @@ fn tbc_local_connection(
         .realms
         .first()
         .context("local test realm list is empty")?;
-    let mut session = net::io::local_tbc_world(realm, &user, &logon.session_key)?;
+    let mut session = login.world(realm, &user, &logon.session_key)?;
     let mut roster = session.characters()?;
     if !roster.iter().any(|c| c.name.eq_ignore_ascii_case(&name)) {
         let reply = session.create_character(&messages::CharCreateReq {
@@ -380,7 +385,7 @@ struct TbcStartup<'a> {
     locale: &'a str,
     connection: Option<TbcSceneConnection>,
     realm: Option<benilla_protocol::RealmInfo>,
-    interactive: bool,
+    login: Option<net::io::LocalTbcLogin>,
 }
 
 /// Start the game scene with 8606 object updates and basic movement and melee commands.
@@ -399,7 +404,7 @@ pub fn run_tbc_scene(
             locale,
             connection: Some(connection),
             realm: None,
-            interactive: false,
+            login: None,
         }),
     )
 }
@@ -554,7 +559,7 @@ fn launch(build: BuildId, extend: Option<Extension<'_>>, tbc: Option<TbcStartup<
         locale,
         connection,
         realm,
-        interactive,
+        login,
     }) = tbc
     {
         if let Err(e) = benilla_assets::register_tbc_mpq_source(&mut app, data_dir, locale) {
@@ -569,9 +574,10 @@ fn launch(build: BuildId, extend: Option<Extension<'_>>, tbc: Option<TbcStartup<
         let locale = benilla_formats::boot_mounted_locale(chain.locale());
         benilla_ui::locale::set(locale.index, &locale.existing);
         locale_names::boot(locale, Some(&chain));
-        ui_script::set_tbc_reference_chain(chain);
-        if interactive && !capturing {
-            app.insert_resource(net::io::LocalTbcLogin);
+        ui_script::set_tbc_reference_chain(chain, data_dir);
+        if let Some(login) = login.filter(|_| !capturing) {
+            app.insert_resource(realmlist::Realmlist::pinned(login.auth.to_string()));
+            app.insert_resource(login);
         }
         let mut data = account_data::AccountData::local_files_only();
         if let Some(connection) = connection {

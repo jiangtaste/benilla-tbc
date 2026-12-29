@@ -447,16 +447,42 @@ pub(crate) fn kind_of_wire(chat_type: u8) -> Option<ChatEventKind> {
     })
 }
 
-/// The 3.3.5a type a composed line of `kind` hands the add (`0x509dd0`'s second argument): the lane
-/// whose event is the kind's, the arena-points line its unnamed `0x32` (`0x6d0ff4`); a whisper is 7,
-/// ahead of the foreign whisper's 8 the handler rewrites to it (`0x50bfc7`).
-pub(crate) fn wotlk_type_of_kind(kind: ChatEventKind) -> Option<u8> {
-    use benilla_protocol::messages::{wotlk_chat_type as w, wotlk_chat_type_shared};
+/// Resolve locally composed lines using the same chat lanes as incoming packets.
+pub(crate) fn type_of_kind(kind: ChatEventKind) -> Option<u8> {
+    type_for_build(kind, crate::ui_script::is_tbc())
+}
+
+fn type_for_build(kind: ChatEventKind, tbc: bool) -> Option<u8> {
+    use benilla_protocol::messages::{
+        tbc_chat_type as t, tbc_chat_type_shared, wotlk_chat_type as w, wotlk_chat_type_shared,
+    };
+    // A foreign whisper is delivered on the ordinary whisper lane in both builds.
+    if tbc {
+        return (t::SYSTEM..=t::RESTRICTED)
+            .find(|&id| tbc_chat_type_shared(id).and_then(kind_of_wire) == Some(kind));
+    }
     if kind == ChatEventKind::ArenaPoints {
         return Some(w::ARENA_POINTS);
     }
     (w::SYSTEM..=w::TARGETICONS)
-        .find(|&t| wotlk_chat_type_shared(t).and_then(kind_of_wire) == Some(kind))
+        .find(|&id| wotlk_chat_type_shared(id).and_then(kind_of_wire) == Some(kind))
+}
+
+#[test]
+fn tbc_composed_lines_use_only_8606_chat_types() {
+    use ChatEventKind as K;
+    assert_eq!(type_for_build(K::Whisper, true), Some(7));
+    assert_eq!(type_for_build(K::BattlegroundLeader, true), Some(0x2d));
+    for kind in [
+        K::ArenaPoints,
+        K::Achievement,
+        K::GuildAchievement,
+        K::TargetIcons,
+        K::PartyLeader,
+    ] {
+        assert_eq!(type_for_build(kind, true), None);
+        assert!(type_for_build(kind, false).is_some());
+    }
 }
 
 /// The arg6 flag token for a wire chat-tag byte (vmangos `Player::GetChatTag`), read as

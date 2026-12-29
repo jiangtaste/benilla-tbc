@@ -53,9 +53,23 @@ probe_identity() {
     fi
     # The server: WOW_HOST is `host` or `host:port`, the client's own spelling (realmlist.rs).
     local host="${WOW_HOST:-localhost}"
-    PROBE_HOST="${host%%:*}"
-    PROBE_AUTH_PORT="${host##*:}"
-    [ "$PROBE_AUTH_PORT" != "$host" ] || PROBE_AUTH_PORT=3724
+    if [ -n "${BENILLA_TBC_LOCAL_DATA:-}" ]; then
+        host="${WOW_HOST:-127.0.0.1}"
+        if [ "${BENILLA_TBC_AUTH_PORT+x}" = x ]; then
+            host="127.0.0.1:$BENILLA_TBC_AUTH_PORT"
+        fi
+    fi
+    PROBE_HOST="$host"
+    PROBE_AUTH_PORT=3724
+    case "$host" in
+        \[*\]:*) PROBE_HOST="${host%]:*}"; PROBE_HOST="${PROBE_HOST#\[}"; PROBE_AUTH_PORT="${host##*:}" ;;
+        *:*:*) ;; # Bare IPv6 address
+        *:*) PROBE_HOST="${host%%:*}"; PROBE_AUTH_PORT="${host##*:}" ;;
+    esac
+    if ! [[ "$PROBE_AUTH_PORT" =~ ^[0-9]{1,5}$ ]] || (( 10#$PROBE_AUTH_PORT < 1 || 10#$PROBE_AUTH_PORT > 65535 )); then
+        echo "$tag: invalid login port" >&2
+        return 1
+    fi
     return 0
 }
 
@@ -72,18 +86,12 @@ probe_identity_field() {
         }' "$1"
 }
 
-# `probe_server_or_skip <tag>` prints a skip and returns 1 when the auth port does not answer, or,
-# for a local server, the stock world port 8085; a remote world port comes from its realm list.
+# The world endpoint is only known after login. A tunnel can remap either port.
 probe_server_or_skip() {
-    local tag="$1" port ports="$PROBE_AUTH_PORT"
-    case "$PROBE_HOST" in localhost | 127.0.0.1) ports="$ports 8085" ;; esac
-    for port in $ports; do
-        if ! (exec 3<>"/dev/tcp/$PROBE_HOST/$port") 2>/dev/null; then
-            echo "$tag: SKIPPED — nothing listening on $PROBE_HOST:$port (auth $PROBE_AUTH_PORT; a local"
-            echo "       server also serves the world on 8085). Start the test server or set"
-            echo "       WOW_HOST to the test server's host and auth port."
-            return 1
-        fi
-    done
+    local tag="$1"
+    if ! (exec 3<>"/dev/tcp/$PROBE_HOST/$PROBE_AUTH_PORT") 2>/dev/null; then
+        echo "$tag: SKIPPED — no login service on $PROBE_HOST:$PROBE_AUTH_PORT"
+        return 1
+    fi
     return 0
 }

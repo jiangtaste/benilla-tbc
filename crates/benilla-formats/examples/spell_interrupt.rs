@@ -1,7 +1,6 @@
 //! The interrupt-flag and attribute columns of `Spell.dbc` for the given spell ids.
 fn main() -> anyhow::Result<()> {
-    let data = benilla_formats::wow_data().expect("no WoW install found (set $WOW_DATA)");
-    let mut chain = benilla_formats::open_chain(&data)?;
+    let mut chain = benilla_formats::Chain::open_tbc_data(None)?;
     let catalog = benilla_formats::load_spell_catalog(&mut chain)?;
     for arg in std::env::args().skip(1) {
         let id: u32 = arg.parse()?;

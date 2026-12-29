@@ -20,10 +20,15 @@
 ```sh
 cargo fmt --all -- --check
 cargo check --locked -p benilla --bin benilla
+python3 -B scripts/gen-message-catalog.py --check
 python3 -B scripts/test_qa_macos.py
 ```
 
 修改资源、协议或界面后，请按[测试清单](METHOD.md)复测受影响的路径。报告问题时附上提交号、macOS 版本、芯片型号、语言、复现步骤和实际结果。请从日志中移除账号、角色名及本机路径。
+
+## 8606 数据
+
+[参考表](../reference/README.md)记录 DBC 结构和消息标识。资源工具读取 `BENILLA_TBC_LOCAL_DATA` 和 `BENILLA_TBC_LOCALE`。档案工具 `mpqx` 和 `benilla-extract` 需显式传入 `--legacy` 才会使用旧格式。挂载 8606 数据后，可用 `cargo run --locked -p benilla-app --example addon_harness -- --surface` 检查 TBC 的 Lua 接口。查询缓存仅保留在本次会话的内存中。
 
 ## 构建空间
 

@@ -19,8 +19,6 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use benilla_ui::script::UiScript;
-
 use super::{
     corpus, load_addon_files, load_dependencies, manifest_path, LoadedDep, ADDON_INSTRUCTION_BUDGET,
 };
@@ -89,7 +87,7 @@ pub fn survey_together(root: &Path) -> Vec<TogetherRow> {
 /// One walk in one VM.
 fn survey_together_once(root: &Path) -> Vec<(String, Vec<String>)> {
     let (names, installed, registry) = corpus(root);
-    let Ok(mut script) = UiScript::new() else {
+    let Ok(mut script) = super::new_vm() else {
         return Vec::new();
     };
     script.set_screen_size(1024.0, 768.0);

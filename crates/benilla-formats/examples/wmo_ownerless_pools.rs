@@ -93,9 +93,7 @@ fn placed_roots(chain: &Chain) -> anyhow::Result<BTreeMap<String, BTreeSet<Strin
 }
 
 fn main() -> anyhow::Result<()> {
-    let data = benilla_formats::wow_data()
-        .ok_or_else(|| anyhow::anyhow!("no 1.12.1 install found (set $WOW_DATA)"))?;
-    let chain = Chain::open(&data)?;
+    let chain = Chain::open_tbc_data(None)?;
     let placed = placed_roots(&chain)?;
     eprintln!("{} distinct WMO roots placed in the world", placed.len());
 
@@ -168,7 +166,7 @@ fn main() -> anyhow::Result<()> {
         cell[usize::from(r.has_instance())][usize::from(r.liquid_groups > 0)] += 1;
     }
     println!(
-        "WMO roots in the 1.12.1 chain: {} parsed of {} found\n",
+        "WMO roots in the 2.4.3 chain: {} parsed of {} found\n",
         census.len(),
         roots.len()
     );

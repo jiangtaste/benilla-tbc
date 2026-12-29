@@ -1,7 +1,5 @@
-//! The addon index space that `GetNumAddOns` and every verb's index form address: an array, not the
-//! registry, rebuilt only by `SMSG_ADDON_INFO` (the reference's addon-info reply read). It is
-//! `## Title`-sorted case-insensitively (`qsort`), filtered by `[rec+0x29]`, and empty before the
-//! reply.
+//! The 8606 session lists local addons immediately. The shared client waits for the server
+//! list. Both use a case-insensitive title sort and keep hidden rows accessible by name.
 
 use crate::script::{AddOnInfo, UiScript};
 
@@ -220,4 +218,76 @@ fn disable_all_writes_rows_for_the_visible_addons_only() {
         s.take_addon_enable_rows(),
         Some(vec![("Probe".to_string(), false)])
     );
+}
+
+fn tbc_registry() -> Vec<AddOnInfo> {
+    let row = |name: &str, title: &str, chain: bool| AddOnInfo {
+        name: name.into(),
+        title: Some(title.into()),
+        enabled: true,
+        interface: 20400,
+        chain,
+        load_on_demand: chain,
+        ..Default::default()
+    };
+    vec![
+        row("Builtin", "Middle", true),
+        row("First", "Zulu", false),
+        row("Second", "alpha", false),
+    ]
+}
+
+#[test]
+fn tbc_character_menu_can_toggle_a_local_addon_without_a_reply() {
+    use crate::script::{EnableHash, EnableLists};
+    let mut s = UiScript::new_glue().unwrap();
+    s.set_tbc_client_identity().unwrap();
+    s.register_addons(tbc_registry(), None, None, None);
+    s.set_glue_addon_enable(
+        EnableLists::new(vec![("Test".into(), EnableHash::default())]),
+        vec![true; 3],
+    );
+    assert_eq!(by_index(&s), ["Second", "First"]);
+    s.run(
+        r#"
+        assert(GetAddOnEnableState("Test", 1) == 2)
+        DisableAddOn("Test", 1)
+        assert(GetAddOnEnableState("Test", 1) == 0)
+        assert(select(6, GetAddOnInfo(1)) == "DISABLED")
+        assert(select(5, GetAddOnInfo(2)) == 1)
+        "#,
+    )
+    .unwrap();
+}
+
+#[test]
+fn tbc_local_index_keeps_builtins_loadable_by_name() {
+    let mut s = UiScript::new_tbc().unwrap();
+    s.set_addon_chain_reader(Box::new(|_| None));
+    s.register_addons(tbc_registry(), None, None, None);
+    assert_eq!(by_index(&s), ["Second", "First"]);
+    s.run("DisableAllAddOns()").unwrap();
+    assert!(!enabled(&s, "First") && !enabled(&s, "Second"));
+    assert!(enabled(&s, "Builtin"));
+    s.run("assert(LoadAddOn('Builtin') == 1)").unwrap();
+    s.register_addons(Vec::new(), None, None, None);
+    assert!(by_index(&s).is_empty());
+}
+
+#[test]
+fn tbc_explicit_reply_takes_priority_before_or_after_registration() {
+    for reply_first in [true, false] {
+        let mut s = UiScript::new_tbc().unwrap();
+        let hidden = ["first".to_string()];
+        if reply_first {
+            s.note_addon_info_reply(&hidden);
+        }
+        s.register_addons(tbc_registry(), None, None, None);
+        if !reply_first {
+            s.note_addon_info_reply(&hidden);
+        }
+        assert_eq!(by_index(&s), ["Second", "Builtin"]);
+        s.note_addon_info_reply(&[]);
+        assert_eq!(by_index(&s), ["Second", "Builtin", "First"]);
+    }
 }

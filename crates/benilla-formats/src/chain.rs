@@ -14,6 +14,9 @@ use crate::locale::{self, ClientLocale};
 /// How the client composes its patch chain from the `Data` folder. Paths are relative to `Data`,
 /// `/`-separated, matched case-insensitively; [`LOCALE`] is the client's locale code.
 struct ArchiveLayout {
+    /// Diagnostic name and data interpretation must follow the same selected layout.
+    version: &'static str,
+    tbc: bool,
     /// The base archives, lowest priority first.
     base: &'static [BaseArchive],
     /// Patches mounted by name above the base, lowest priority first.
@@ -56,7 +59,9 @@ const fn required(path: &'static str) -> BaseArchive {
 /// `locale-*` and `speech-*` are required ("Failed to open archive"); the rest are skipped when
 /// missing. Patches start at 64: `patch-<loc>.MPQ`, `patch.MPQ`, then both globs' matches by full
 /// path, sorted descending with `strnicmp` and mounted walking backwards.
-const LAYOUT: ArchiveLayout = ArchiveLayout {
+const LEGACY_LAYOUT: ArchiveLayout = ArchiveLayout {
+    version: "3.3.5a (12340)",
+    tbc: false,
     base: &[
         optional("{locale}/lichking-speech-{locale}.MPQ"),
         optional("{locale}/expansion-speech-{locale}.MPQ"),
@@ -77,6 +82,8 @@ const LAYOUT: ArchiveLayout = ArchiveLayout {
 
 // 2.4.3 mounts the localized patch pair above the general patch pair.
 const TBC_LAYOUT: ArchiveLayout = ArchiveLayout {
+    version: "2.4.3 (8606)",
+    tbc: true,
     base: &[
         required("common.MPQ"),
         required("expansion.MPQ"),
@@ -109,7 +116,7 @@ pub struct Chain {
     archives: Vec<Archive>,
     /// The locale the archives run as, which picks the DBC string slot ([`Chain::read`]).
     locale: ClientLocale,
-    localize_wrath_dbc: bool,
+    layout: &'static ArchiveLayout,
 }
 
 /// Whether `path` matches `pattern` as the reference's `FindFirstFileW` glob does: any case, `?` exactly one character other than a separator, so `patch-10.MPQ`
@@ -225,8 +232,8 @@ fn data_listing(path: &Path) -> Result<(Vec<String>, Vec<String>)> {
 }
 
 impl Chain {
-    /// Open a `Data` directory's archives in the client's [`mount_order`] for the `locale` CVar, or
-    /// a single `.MPQ` file.
+    /// Open the shared engine's legacy layout or a single archive.
+    /// The 8606 client uses [`Self::open_tbc`] and its tools use [`Self::open_tbc_data`].
     ///
     /// Deviation: an archive that fails to open is an error, where the reference logs
     /// `"Failed to open archive"` and goes on, because a skipped corrupt archive surfaces only as
@@ -238,29 +245,46 @@ impl Chain {
     /// [`Chain::open`] for a `locale` CVar value of the caller's.
     pub fn open_locale(path: &Path, wanted: &str) -> Result<Self> {
         if !path.is_dir() {
-            let archive =
-                Archive::open(path).with_context(|| format!("opening MPQ {}", path.display()))?;
-            return Ok(Self {
-                archives: vec![archive],
-                locale: ClientLocale::lone_archive(),
-                localize_wrath_dbc: true,
-            });
+            return Self::open_archive(path, &LEGACY_LAYOUT);
         }
-        Self::open_directory(path, wanted, &LAYOUT, "3.3.5a (12340)", true)
+        Self::open_directory(path, wanted, &LEGACY_LAYOUT)
     }
 
-    /// Open 2.4.3 MPQs for format inspection. DBCs are returned with their original locale slots.
+    fn open_archive(path: &Path, layout: &'static ArchiveLayout) -> Result<Self> {
+        let archive =
+            Archive::open(path).with_context(|| format!("opening MPQ {}", path.display()))?;
+        Ok(Self {
+            archives: vec![archive],
+            locale: ClientLocale::lone_archive(),
+            layout,
+        })
+    }
+
+    /// Open a build 8606 installation. DBCs keep their original locale slots.
     pub fn open_tbc(path: &Path, wanted: &str) -> Result<Self> {
-        Self::open_directory(path, wanted, &TBC_LAYOUT, "2.4.3 (8606)", false)
+        Self::open_directory(path, wanted, &TBC_LAYOUT)
     }
 
-    fn open_directory(
-        path: &Path,
-        wanted: &str,
-        layout: &ArchiveLayout,
-        version: &str,
-        localize_wrath_dbc: bool,
-    ) -> Result<Self> {
+    /// Open the same 8606 data as the launcher for inspection, without searching legacy installs.
+    /// An explicit tool argument may also name a single MPQ. The environment always names a directory.
+    pub fn open_tbc_data(path: Option<&Path>) -> Result<Self> {
+        let configured;
+        let path = match path {
+            Some(path) if path.is_file() => return Self::open_archive(path, &TBC_LAYOUT),
+            Some(path) => path,
+            None => {
+                configured = std::env::var_os("BENILLA_TBC_LOCAL_DATA")
+                    .filter(|value| !value.is_empty())
+                    .context("Set BENILLA_TBC_LOCAL_DATA to a 2.4.3 (8606) Data directory")?;
+                Path::new(&configured)
+            }
+        };
+        let wanted = std::env::var("BENILLA_TBC_LOCALE").unwrap_or_else(|_| "enUS".into());
+        Self::open_tbc(path, &wanted)
+    }
+
+    fn open_directory(path: &Path, wanted: &str, layout: &'static ArchiveLayout) -> Result<Self> {
+        let version = layout.version;
         let wrong_install = || format!("{} is not a {version} Data folder", path.display());
         let (files, _) = data_listing(path)?;
         let folder = locale::resolve(&files, wanted)
@@ -279,7 +303,7 @@ impl Chain {
         let mut chain = Self {
             archives,
             locale: ClientLocale::lone_archive(),
-            localize_wrath_dbc,
+            layout,
         };
         // Read through the chain the way the client's profile reader goes through its file layer.
         let ini = chain.read("Wow.ini").ok();
@@ -293,7 +317,7 @@ impl Chain {
     }
 
     pub(crate) fn is_tbc(&self) -> bool {
-        !self.localize_wrath_dbc
+        self.layout.tbc
     }
 
     /// The highest-priority archive with an entry for `name`, a delete marker included, as a
@@ -324,7 +348,7 @@ impl Chain {
         let mut bytes = archive
             .read_file(name)
             .with_context(|| format!("reading {name} from {}", archive.path().display()))?;
-        if self.localize_wrath_dbc {
+        if !self.is_tbc() {
             locale::localize_dbc(name, &mut bytes, self.locale.index);
         }
         Ok(bytes)
@@ -392,7 +416,7 @@ mod tests {
     }
 
     fn wotlk() -> &'static ArchiveLayout {
-        &LAYOUT
+        &LEGACY_LAYOUT
     }
 
     #[test]

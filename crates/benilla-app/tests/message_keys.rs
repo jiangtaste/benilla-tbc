@@ -55,11 +55,14 @@ fn every_error_key_in_the_source_is_a_catalog_row() {
     let strays: Vec<&String> = keys
         .iter()
         .filter(|k| !NOT_A_MESSAGE.contains(&k.as_str()))
-        .filter(|k| benilla_ui::messages::by_key(k).is_none())
+        .filter(|k| {
+            benilla_ui::messages::by_key(k).is_none()
+                && benilla_ui::messages::for_build(k, true).is_none()
+        })
         .collect();
     assert!(
         strays.is_empty(),
-        "these keys are not rows of the 12340 message catalog, so the client would show nothing \
+        "these keys are absent from both message catalogs, so the client would show nothing \
          for them: {strays:?}"
     );
 }
@@ -99,6 +102,8 @@ fn every_error_key_in_the_source_resolves_to_real_text() {
     let silent: Vec<&String> = keys
         .iter()
         .filter(|k| !NOT_A_MESSAGE.contains(&k.as_str()))
+        // This VM reads legacy data. TBC-only keys are checked against the mounted 8606 file below.
+        .filter(|k| benilla_ui::messages::by_key(k).is_some())
         .filter(|k| !SILENT_IN_12340.contains(&k.as_str()))
         .filter(|k| {
             let text: String = vm.lua().globals().get(k.as_str()).unwrap_or_default();
@@ -250,4 +255,23 @@ fn every_pettame_key_is_a_real_reference_global() {
     for key in ["ERR_TAME_FAILED", "ERR_PET_BROKEN"] {
         assert!(globals.contains(key), "{key} is not a reference global");
     }
+}
+
+/// Compare keys only. No localized client text is stored in the repository.
+#[test]
+#[ignore = "requires a local 8606 Data directory"]
+fn tbc_message_keys_match_installed_global_strings() {
+    let chain = benilla_formats::Chain::open_tbc_data(None).unwrap();
+    let bytes = chain.read(r"Interface\FrameXML\GlobalStrings.lua").unwrap();
+    let source = String::from_utf8_lossy(&bytes);
+    let installed: BTreeSet<_> = source
+        .lines()
+        .filter_map(|line| line.split_once('=').map(|(key, _)| key.trim()))
+        .filter(|key| key.starts_with("ERR_"))
+        .collect();
+    let catalog: BTreeSet<_> = benilla_ui::messages::TBC_CATALOG
+        .iter()
+        .map(|r| r.key)
+        .collect();
+    assert_eq!(installed, catalog);
 }

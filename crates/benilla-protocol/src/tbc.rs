@@ -1,4 +1,4 @@
-//! Build 8606 world-session packets. The Wrath session continues to use its own layouts.
+//! Build 8606 world-session packets and diagnostic names.
 
 use std::io;
 
@@ -12,6 +12,11 @@ pub use crate::messages::update_object::tbc::{
 };
 
 pub const CLIENT_BUILD: u16 = 8606;
+
+/// Name a 2.4.3 world opcode for logging and diagnostics.
+pub fn opcode_name(opcode: u16) -> Option<&'static str> {
+    messages::tbc_opcode_name(opcode)
+}
 
 /// The 8606 login clock carries a packed local realm date and a game speed.
 pub(crate) fn login_time_speed(reader: &mut &[u8]) -> io::Result<messages::ServerPacket> {

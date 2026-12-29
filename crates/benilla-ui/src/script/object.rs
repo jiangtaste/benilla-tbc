@@ -290,6 +290,9 @@ pub fn frame_kind_from_tag(s: &str) -> Option<FrameKind> {
 /// skips the node.
 pub(crate) fn registered_frame_kind(lua: &Lua, kind: &str) -> Option<FrameKind> {
     let t = frame_type(kind)?;
+    if t.kind == FrameKind::QuestPoiFrame && lua.app_data_ref::<super::TbcClient>().is_some() {
+        return None;
+    }
     let model = lua
         .app_data_ref::<crate::script::ModelCell>()
         .expect("model app_data");

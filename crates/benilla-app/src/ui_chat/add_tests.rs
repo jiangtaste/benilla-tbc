@@ -772,7 +772,7 @@ fn a_composed_line_takes_the_quest_colour_the_spam_filter_and_the_mask() {
 /// (`0x523b52`), a whisper 7, never the foreign 8 (`0x50bfc7`), arena points `0x32` (`0x6d0ff4`).
 #[test]
 fn a_composed_kind_hands_the_add_its_3_3_5a_type() {
-    use super::event::wotlk_type_of_kind as of;
+    use super::event::type_of_kind as of;
     use benilla_protocol::messages::wotlk_chat_type as w;
     assert_eq!(of(ChatEventKind::System), Some(w::SYSTEM));
     assert_eq!(of(ChatEventKind::Loot), Some(w::LOOT));

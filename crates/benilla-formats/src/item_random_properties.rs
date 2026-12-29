@@ -1,12 +1,7 @@
-//! `ItemRandomProperties.dbc`, the random-suffix table: the "of the Monkey" roll an item carries
-//! and the enchants it grants. The name formatter joins name and suffix through
-//! `ITEM_SUFFIX_TEMPLATE` (`"%s %s"`), taking its plain-name exit for an id that is `0`, negative,
-//! past the table or suffix-less and its suffix exit otherwise. The tooltip copies the row's five
-//! enchant ids (`row+0x8..+0x18`) into its enchant slots 2..6 for to print, so a linked item shows
-//! its stat lines, not `<Random enchantment>`. An item object carries its own enchants
-//! (`ITEM_FIELD_ENCHANTMENT` 2..6) and reads the table only for the name, off
-//! `ITEM_FIELD_RANDOM_PROPERTIES_ID`. The localized suffix is columns 7..22 in 12340 (sixteen
-//! locales, then its mask), enUS at `0x1c`.
+//! Item rolls use a positive `ItemRandomProperties` id or a negative
+//! `ItemRandomSuffix` id. Build 8606 stores three enchant/allocation pairs
+//! for negative rolls and five enchant ids for positive rolls. Both tables
+//! store their names in the installed locale's string slot.
 
 use std::collections::HashMap;
 
@@ -14,7 +9,7 @@ use crate::Chain;
 use anyhow::{Context, Result};
 use benilla_dbc::{FieldType, Schema, SchemaField};
 
-use crate::dbc::{i32_at, parse, str_at, u32_at};
+use crate::dbc::{i32_at, localized_str, parse, u32_at};
 
 const ITEM_RANDOM_PROPERTIES: &str = "DBFilesClient\\ItemRandomProperties.dbc";
 
@@ -28,7 +23,7 @@ pub const RANDOM_PROPERTY_FIRST_SLOT: u8 = 7;
 /// One `ItemRandomProperties` row: the suffix the name takes, and the enchants the roll grants.
 #[derive(Clone, Debug, Default)]
 pub struct RandomProperty {
-    /// The enUS suffix (`"of the Bear"`), never empty: a suffix-less row is the formatter's
+    /// The localized suffix, never empty: a suffix-less row is the formatter's
     /// plain-name exit and is not loaded.
     pub suffix: String,
     /// The five `SpellItemEnchantment` ids for enchant slots 7..11, `0` where the row grants none.
@@ -38,6 +33,8 @@ pub struct RandomProperty {
 /// `ItemRandomProperties.dbc` keyed by id, for the name suffix and the tooltip's enchants.
 pub struct RandomPropertyCatalog {
     rows: HashMap<u32, RandomProperty>,
+    /// The 8606 zhCN ITEM_SUFFIX_TEMPLATE puts the modifier before the base name.
+    prefix_modifier: bool,
     /// `ItemRandomSuffix.dbc` by row, what a negative id takes.
     suffixes: HashMap<u32, RandomSuffix>,
     /// `RandPropPoints.dbc` keyed by item level (`0x7075a0`).
@@ -55,7 +52,7 @@ pub struct RandPropPointsRow {
     pub good: [i32; 5],
 }
 
-/// One `ItemRandomSuffix` row: the enUS name, and the enchants with their budget shares.
+/// One `ItemRandomSuffix` row: the localized name, and the enchants with their budget shares.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RandomSuffix {
     pub name: String,
@@ -85,10 +82,10 @@ impl RandomPropertyCatalog {
         }
     }
 
-    /// The display name as the reference builds it: `ITEM_SUFFIX_TEMPLATE` (`"%s %s"`) for a
-    /// suffix, else the plain name.
+    /// The display name for native callers outside the script VM.
     pub fn suffixed_name(&self, name: &str, id: i32) -> String {
         match self.suffix(id) {
+            Some(suffix) if self.prefix_modifier => format!("{suffix}{name}"),
             Some(suffix) => format!("{name} {suffix}"),
             None => name.to_string(),
         }
@@ -118,6 +115,7 @@ impl RandomPropertyCatalog {
     pub fn from_rows(rows: HashMap<u32, RandomProperty>) -> Self {
         RandomPropertyCatalog {
             rows,
+            prefix_modifier: false,
             suffixes: HashMap::new(),
             rand_prop_points: HashMap::new(),
         }
@@ -149,7 +147,7 @@ pub(crate) fn item_random_properties_schema() -> Schema {
     s
 }
 
-/// Load `ItemRandomProperties.dbc` off the patch chain, dropping a row with no enUS suffix, the
+/// Load `ItemRandomProperties.dbc` off the patch chain, dropping a row with no localized suffix, the
 /// formatter's plain-name exit.
 pub fn load_random_property_catalog(chain: &mut Chain) -> Result<RandomPropertyCatalog> {
     let bytes = chain
@@ -163,8 +161,7 @@ pub fn load_random_property_catalog(chain: &mut Chain) -> Result<RandomPropertyC
     let mut rows = HashMap::with_capacity(rs.records().len());
     for r in rs.records() {
         let Some(id) = u32_at(r, 0) else { continue };
-        // Field 7, `Suffix0`: the enUS string at `0x1c`, the one the name formatter reads.
-        let Some(suffix) = str_at(&rs, r, 7) else {
+        let Some(suffix) = localized_str(chain, &rs, r, 7) else {
             continue;
         };
         let mut enchants = [0u32; RANDOM_PROPERTY_SLOTS];
@@ -175,6 +172,7 @@ pub fn load_random_property_catalog(chain: &mut Chain) -> Result<RandomPropertyC
     }
     Ok(RandomPropertyCatalog {
         rows,
+        prefix_modifier: chain.is_tbc() && chain.locale().script_name() == "zhCN",
         suffixes: load_suffixes(chain),
         rand_prop_points: load_rand_prop_points(chain),
     })
@@ -185,9 +183,14 @@ const ITEM_RANDOM_SUFFIX: &str = "DBFilesClient\\ItemRandomSuffix.dbc";
 /// The first enchant column: past the id, the 17-column name and the internal name.
 const SUFFIX_ENCHANT: usize = 19;
 
-/// `ItemRandomSuffix.dbc`: 29 columns, 116 bytes: the id, the 17-column name, the internal name,
-/// five enchants and five allocation shares.
+/// The shared registry describes the five-slot layout.
 pub(crate) fn item_random_suffix_schema() -> Schema {
+    suffix_layout(RANDOM_PROPERTY_SLOTS)
+}
+
+const TBC_SUFFIX_SLOTS: usize = 3;
+
+fn suffix_layout(slots: usize) -> Schema {
     let mut s = Schema::new("ItemRandomSuffix");
     s.add_field(SchemaField::new("ID", FieldType::UInt32));
     for i in 0..16 {
@@ -196,7 +199,7 @@ pub(crate) fn item_random_suffix_schema() -> Schema {
     s.add_field(SchemaField::new("NameFlags", FieldType::UInt32));
     s.add_field(SchemaField::new("InternalName", FieldType::String));
     for group in ["Enchantment", "AllocationPct"] {
-        for i in 0..RANDOM_PROPERTY_SLOTS {
+        for i in 0..slots {
             s.add_field(SchemaField::new(format!("{group}{i}"), FieldType::UInt32));
         }
     }
@@ -208,23 +211,34 @@ fn load_suffixes(chain: &mut Chain) -> HashMap<u32, RandomSuffix> {
     let Ok(bytes) = chain.read_file(ITEM_RANDOM_SUFFIX) else {
         return HashMap::new();
     };
-    let Ok(rs) = parse(&bytes, item_random_suffix_schema(), "ItemRandomSuffix") else {
+    let slots = if chain.is_tbc() {
+        TBC_SUFFIX_SLOTS
+    } else {
+        RANDOM_PROPERTY_SLOTS
+    };
+    let Ok(rs) = parse(&bytes, suffix_layout(slots), "ItemRandomSuffix") else {
         return HashMap::new();
     };
     rs.records()
         .iter()
         .filter_map(|r| {
             let at = |base: usize| -> [u32; RANDOM_PROPERTY_SLOTS] {
-                std::array::from_fn(|i| u32_at(r, base + i).unwrap_or(0))
+                // Keep the shared representation, without reading the first allocation
+                // as a fourth enchant when the file holds only three slots.
+                let mut values = [0; RANDOM_PROPERTY_SLOTS];
+                for (i, value) in values[..slots].iter_mut().enumerate() {
+                    *value = u32_at(r, base + i).unwrap_or(0);
+                }
+                values
             };
             Some((
                 u32_at(r, 0)?,
                 RandomSuffix {
                     // An empty name keeps the row: 12340 still applies its enchants (`0x6277f0`,
                     // `0x61fa20`) and yields an empty suffix in the name builder (`0x706d70`).
-                    name: str_at(&rs, r, 1).unwrap_or_default(),
+                    name: localized_str(chain, &rs, r, 1).unwrap_or_default(),
                     enchants: at(SUFFIX_ENCHANT),
-                    allocation: at(SUFFIX_ENCHANT + RANDOM_PROPERTY_SLOTS),
+                    allocation: at(SUFFIX_ENCHANT + slots),
                 },
             ))
         })
@@ -272,6 +286,32 @@ fn load_rand_prop_points(chain: &mut Chain) -> HashMap<u32, RandPropPointsRow> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn tbc_suffix_layout_has_three_enchant_and_allocation_slots() {
+        let tbc = suffix_layout(TBC_SUFFIX_SLOTS);
+        assert_eq!((tbc.expanded_len(), tbc.record_width()), (25, 100));
+        let legacy = item_random_suffix_schema();
+        assert_eq!((legacy.expanded_len(), legacy.record_width()), (29, 116));
+    }
+
+    #[test]
+    #[ignore = "requires a zhCN 8606 installation in BENILLA_TBC_LOCAL_DATA"]
+    fn tbc_rolls_read_localized_names_and_keep_allocations_out_of_enchants() {
+        let mut chain = Chain::open_tbc_data(None).unwrap();
+        assert_eq!(chain.locale().script_name(), "zhCN");
+        let rolls = load_random_property_catalog(&mut chain).unwrap();
+        assert_eq!(rolls.iter_suffixes().count(), 62);
+        let row = rolls.suffix_row(5).unwrap();
+        assert_eq!(row.enchants, [2802, 2803, 0, 0, 0]);
+        assert_eq!(row.allocation, [6666, 10000, 0, 0, 0]);
+        for id in [5, -5] {
+            let modifier = rolls.suffix(id).unwrap();
+            assert!(!modifier.is_ascii());
+            assert_eq!(rolls.suffixed_name("Blade", id), format!("{modifier}Blade"));
+        }
+    }
 
     /// A negative id names its `ItemRandomSuffix` row by magnitude: -5 is "of the Monkey".
     #[test]
@@ -323,8 +363,6 @@ mod tests {
         assert!(ilvl60.superior[0] > ilvl60.good[0]);
         assert!(ilvl60.good[0] > 0);
     }
-
-    use super::*;
 
     #[test]
     fn the_shipped_table_loads_with_its_suffixes_and_enchants() {

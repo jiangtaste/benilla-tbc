@@ -1873,14 +1873,12 @@ fn attempt_tail(
                     .into_iter()
                     .map(|r| (r, me))
                     .collect();
-                crate::spell::cancel_records(world, &records, WAND_END_REASON);
+                crate::spell::cancel_records(world, &records);
             });
         }
     }
 }
 
-/// The wand end's cancel reason (`0x806467`).
-const WAND_END_REASON: u8 = 0x1b;
 /// The pet's cooldown start at its cast send (`0x80ac90`'s tail, the pet as caster): its GCD into
 /// the pet bar's list, then the armed start's spellbook signals, the usable update when on hold
 /// and the pet bar's (`0x805ec3`-`0x805eda`), fired as `ecs` applies.

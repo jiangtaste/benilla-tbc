@@ -5,7 +5,11 @@
 //!     [--deep [n]] [--status <file>] [--diff <file>]
 //!   or: ... -- <folder> --probe <Name> [--eval <lua> | --mouse <x>,<y> | --tick <secs>]...
 //!     (one addon, then ask its VM; the steps run in the order given)
+//!   or: ... -- --surface [--deep] [--surface-dump <file>]
 //! ```
+//!
+//! Set `BENILLA_TBC_LOCAL_DATA` to the 2.4.3 Data directory for the 8606 VM and FrameXML.
+//! `--surface` lists the active VM. Only `--surface-12340` reads the legacy reference.
 //!
 //! Measures which addons work, as a number that can be re-read any day; what the numbers are
 //! worth is in [`benilla_app::addon_harness`]'s module doc. Expect a long tail: the report is a
@@ -59,11 +63,49 @@ fn render_frames(frames: &[String]) -> String {
     format!("{},+{} more", frames[..cap].join(","), frames.len() - cap)
 }
 
-/// Our `_G` against the captured 1.12 `_G` (`reference/12340/globals.tsv`). Both directions
-/// matter: 1.12 addons feature-test with `if SomeName then`, so a name we publish that the
-/// reference lacks can send an addon down a path the real client never takes. `lod` rows are the
-/// twelve LoadOnDemand `Blizzard_*` addons' names, counted apart as a live capture misses them.
-fn surface_report(deep: bool, dump_path: Option<String>) {
+/// Report the active VM independently of any captured client. Only an explicit,
+/// unmounted compatibility run can reach the 12340 comparison.
+fn surface_report(profile: &str, legacy_diff: bool, deep: bool, dump_path: Option<String>) {
+    let ours: std::collections::BTreeMap<String, String> =
+        addon_harness::surface().into_iter().collect();
+
+    // `--surface-dump <file>` writes our raw `_G` as `name<TAB>type`, the reference TSV's shape.
+    if let Some(path) = dump_path {
+        let body: String = ours
+            .iter()
+            .map(|(n, k)| format!("{n}\t{k}\n"))
+            .collect::<Vec<_>>()
+            .concat();
+        match std::fs::write(
+            &path,
+            format!("# {profile} _G — {} names\n{body}", ours.len()),
+        ) {
+            Ok(()) => println!("  wrote {} names to {path}", ours.len()),
+            Err(e) => {
+                eprintln!("  could not write {path}: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
+
+    println!("  FrameXML digest : {}", addon_harness::framexml_digest());
+    println!("  Global names    : {}", ours.len());
+    if !legacy_diff {
+        let mut counts = std::collections::BTreeMap::new();
+        for kind in ours.values() {
+            *counts.entry(kind).or_insert(0usize) += 1;
+        }
+        for (kind, count) in counts {
+            println!("    {kind:<10} {count}");
+        }
+        if deep {
+            for (name, kind) in ours {
+                println!("{name}\t{kind}");
+            }
+        }
+        return;
+    }
+
     let tsv = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../reference/12340/globals.tsv"
@@ -83,26 +125,8 @@ fn surface_report(deep: bool, dump_path: Option<String>) {
         }
     }
 
-    let ours: std::collections::BTreeMap<String, String> =
-        addon_harness::surface().into_iter().collect();
-
-    // `--surface-dump <file>` writes our raw `_G` as `name<TAB>type`, the reference TSV's shape.
-    if let Some(path) = dump_path {
-        let body: String = ours
-            .iter()
-            .map(|(n, k)| format!("{n}\t{k}\n"))
-            .collect::<Vec<_>>()
-            .concat();
-        match std::fs::write(&path, format!("# our _G — {} names\n{body}", ours.len())) {
-            Ok(()) => println!("  wrote {} names to {path}", ours.len()),
-            Err(e) => eprintln!("  could not write {path}: {e}"),
-        }
-    }
-
-    println!("\n  SURFACE DIFF — our _G vs the captured 1.12 _G");
-    println!("  FrameXML digest : {}", addon_harness::framexml_digest());
+    println!("\n  SURFACE DIFF — our _G vs the captured 12340 _G");
     println!("  reference names : {}", reference.len());
-    println!("  ours            : {}", ours.len());
 
     // Absent from us, by the reference's own type.
     let mut missing_by_kind: std::collections::BTreeMap<&str, Vec<&str>> = Default::default();
@@ -119,7 +143,7 @@ fn surface_report(deep: bool, dump_path: Option<String>) {
         println!("    {:<10} {}", kind, names.len());
     }
 
-    // Published by us and absent from 1.12, split by our type: most are `table`, our FrameXML's
+    // Published by us and absent from 12340, split by our type: most are `table`, our FrameXML's
     // own frame names; a `function` is the hazard, since addons feature-test on it.
     let extra: Vec<(&str, &str)> = ours
         .iter()
@@ -131,7 +155,7 @@ fn surface_report(deep: bool, dump_path: Option<String>) {
         extra_by_kind.entry(kind).or_default().push(name);
     }
     println!(
-        "\n  PUBLISHED BY US, ABSENT FROM 1.12 ({}) — a superset is not free:",
+        "\n  PUBLISHED BY US, ABSENT FROM 12340 ({}) — a superset is not free:",
         extra.len()
     );
     for (kind, names) in &extra_by_kind {
@@ -142,7 +166,7 @@ fn surface_report(deep: bool, dump_path: Option<String>) {
         };
         println!("    {:<10} {}{}", kind, names.len(), note);
     }
-    // Functions in full even without --deep, split on the `Benilla` prefix: no 1.12 addon
+    // Functions in full even without --deep, split on the `Benilla` prefix: no third-party addon
     // feature-tests our own namespace.
     if let Some(fns) = extra_by_kind.get("function") {
         let (ours_ns, unprefixed): (Vec<&&str>, Vec<&&str>) = fns
@@ -157,12 +181,7 @@ fn surface_report(deep: bool, dump_path: Option<String>) {
             let row: Vec<&str> = chunk.iter().map(|s| **s).collect();
             println!("      {}", row.join("  "));
         }
-        println!(
-            "    ^ read these: an unprefixed verb 1.12 lacks is what `if SomeName then` finds.\n      \
-             Most are our own UI's helpers (KeyBindings_*, Options*), which are only\n      \
-             a naming question — but a POST-1.12 API name here is the hazard, because an\n      \
-             addon that feature-tests it takes a branch written for a client we are not."
-        );
+        println!("    An extra function can change an addon's feature detection.");
     }
     if deep {
         for (kind, names) in &extra_by_kind {
@@ -191,20 +210,41 @@ fn main() {
     let Some(root) = args.next() else {
         eprintln!(
             "usage: addon_harness <folder of addons> [--verbose] [--why <blocker substring>]\n   \
-             or: addon_harness --surface   (our _G vs the captured 1.12 surface; takes no corpus)"
+             or: addon_harness --surface [--deep] [--surface-dump <file>]\n   \
+             or: addon_harness --surface-12340   (legacy comparison without TBC data)"
         );
         std::process::exit(2);
     };
     let rest: Vec<String> = args.collect();
 
-    // `--surface` needs no corpus, so it is handled before the root is used.
-    if root == "--surface" || rest.iter().any(|a| a == "--surface") {
-        let dump_path = rest
-            .iter()
-            .position(|a| a == "--surface-dump")
-            .and_then(|i| rest.get(i + 1))
-            .cloned();
-        surface_report(rest.iter().any(|a| a == "--deep"), dump_path);
+    let locale = addon_harness::mount_tbc_from_env().unwrap_or_else(|e| {
+        eprintln!("cannot mount BENILLA_TBC_LOCAL_DATA: {e:#}");
+        std::process::exit(1);
+    });
+    let legacy_diff = root == "--surface-12340";
+    if legacy_diff && locale.is_some() {
+        eprintln!("--surface-12340 cannot compare a mounted 8606 client. Use --surface.");
+        std::process::exit(2);
+    }
+    let profile = match locale {
+        Some(locale) => format!("TBC 2.4.3 (8606) {locale}"),
+        None => "shared VM (no TBC mount)".to_string(),
+    };
+    println!("  Client          : {profile}");
+
+    if legacy_diff || root == "--surface" || rest.iter().any(|a| a == "--surface") {
+        let dump_path = rest.iter().position(|a| a == "--surface-dump").map(|i| {
+            rest.get(i + 1).cloned().unwrap_or_else(|| {
+                eprintln!("--surface-dump requires a file path");
+                std::process::exit(2);
+            })
+        });
+        surface_report(
+            &profile,
+            legacy_diff,
+            rest.iter().any(|a| a == "--deep"),
+            dump_path,
+        );
         return;
     }
 
@@ -390,7 +430,7 @@ fn main() {
     println!("\n{} addon(s) under {}", reports.len(), root.display());
     // Without an install there is no GlobalStrings.lua and about 5,000 globals are missing.
     println!(
-        "  VM: the stock 1.12 FrameXML off the player's chain + a seated session{}\n",
+        "  VM: a simulated session{}\n",
         if addon_harness::seated_with_global_strings() {
             " + the real GlobalStrings.lua"
         } else {
@@ -953,4 +993,23 @@ fn main() {
         }
     }
     println!();
+}
+
+/// Kept in the example's own test process so the global mount cannot affect bare library tests.
+#[test]
+#[ignore = "requires BENILLA_TBC_LOCAL_DATA pointing to build 8606"]
+fn mounted_tbc_surface_uses_the_8606_vm_and_framexml() {
+    let locale = addon_harness::mount_tbc_from_env()
+        .unwrap()
+        .expect("TBC data");
+    assert_eq!(addon_harness::mount_tbc_from_env().unwrap(), Some(locale));
+    assert!(addon_harness::seated_with_global_strings());
+    let names: std::collections::BTreeMap<_, _> = addon_harness::surface().into_iter().collect();
+    assert_eq!(
+        names.get("GetPlayerBuff").map(String::as_str),
+        Some("function")
+    );
+    assert!(names.contains_key("UIParent_ManageFramePositions"));
+    assert!(!names.contains_key("GetAchievementInfo"));
+    assert!(!names.contains_key("GetGlyphLink"));
 }

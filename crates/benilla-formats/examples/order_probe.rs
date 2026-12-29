@@ -3,8 +3,7 @@
 //! (`reqtrainpoints`) and their spell's `castUI`, attributes and level; `castui <n>` prints every
 //! spell with that `castUI`, the client's craft admission key, beside its skill line.
 fn main() -> anyhow::Result<()> {
-    let data = benilla_formats::wow_data().expect("no WoW install found (set $WOW_DATA)");
-    let mut chain = benilla_formats::open_chain(&data)?;
+    let mut chain = benilla_formats::Chain::open_tbc_data(None)?;
     let skills = benilla_formats::load_skill_line_catalog(&mut chain)?;
     let spells = benilla_formats::load_spell_catalog(&mut chain)?;
 

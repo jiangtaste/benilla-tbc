@@ -173,11 +173,16 @@ impl TbcWorldEntry {
         self.stream.set_read_timeout(None)?;
         let (op, body) = recv_raw(&mut self.stream, Some(&mut self.decrypter))?;
         let len = body.len();
-        self.decode_scene_packet(op, body)
-            .with_context(|| format!("decoding 8606 world opcode {op:#06x} ({len} bytes)"))
+        self.decode_scene_packet(op, body).with_context(|| {
+            let name = tbc::opcode_name(op).unwrap_or("unknown");
+            format!("decoding 8606 world opcode {op:#06x} {name} ({len} bytes)")
+        })
     }
 
     fn decode_scene_packet(&mut self, op: u16, body: Vec<u8>) -> Result<Vec<crate::SessionEvent>> {
+        if let Some(packet) = messages::parse_tbc_control(op, &body)? {
+            return Ok(crate::decode(packet));
+        }
         if let Some(packet) = messages::parse_tbc_group(op, &body, self.map_id)? {
             return Ok(crate::decode(packet));
         }
@@ -266,16 +271,6 @@ impl TbcWorldEntry {
             opcode::SMSG_GUILD_INFO => Some(ServerPacket::GuildInfo(
                 messages::read_guild_info_tbc(reader)?,
             )),
-            opcode::SMSG_TOTEM_CREATED_TBC => {
-                Some(messages::parse_server(opcode::SMSG_TOTEM_CREATED, reader)?)
-            }
-            opcode::SMSG_OVERRIDE_LIGHT_TBC => {
-                Some(messages::parse_server(opcode::SMSG_OVERRIDE_LIGHT, reader)?)
-            }
-            opcode::MSG_GUILD_PERMISSIONS_TBC => Some(messages::parse_server(
-                opcode::MSG_GUILD_PERMISSIONS,
-                reader,
-            )?),
             opcode::MSG_GUILD_EVENT_LOG_QUERY_TBC => Some(ServerPacket::GuildEventLog(
                 messages::read_guild_event_log(reader)?,
             )),
@@ -591,6 +586,13 @@ impl TbcWorldEntry {
                     messages::ServerPacket::RaidTargetSet { setter: 0, marks }
                 }))
             }
+            _ => Self::decode_scene_fallback(op, &body),
+        }
+    }
+
+    /// Only hand packets with matching 8606 IDs and payloads to the shared decoder.
+    fn decode_scene_fallback(op: u16, body: &[u8]) -> Result<Vec<crate::SessionEvent>> {
+        match op {
             opcode::SMSG_ATTACKSTART
             | opcode::SMSG_ATTACKSTOP
             | opcode::SMSG_UPDATE_COMBO_POINTS
@@ -620,8 +622,32 @@ impl TbcWorldEntry {
             | opcode::SMSG_RESURRECT_REQUEST
             | opcode::SMSG_SPIRIT_HEALER_CONFIRM
             | opcode::SMSG_AREA_SPIRIT_HEALER_TIME
+            // These observer packets carry a packed GUID and, for speeds, one float.
+            // Build-specific flight mode numbers are handled in parse_tbc_control.
+            | opcode::SMSG_SPLINE_MOVE_ROOT
+            | opcode::SMSG_SPLINE_MOVE_UNROOT
+            | opcode::SMSG_SPLINE_MOVE_WATER_WALK
+            | opcode::SMSG_SPLINE_MOVE_LAND_WALK
+            | opcode::SMSG_SPLINE_MOVE_FEATHER_FALL
+            | opcode::SMSG_SPLINE_MOVE_NORMAL_FALL
+            | opcode::SMSG_SPLINE_MOVE_SET_HOVER
+            | opcode::SMSG_SPLINE_MOVE_UNSET_HOVER
+            | opcode::SMSG_SPLINE_MOVE_START_SWIM
+            | opcode::SMSG_SPLINE_MOVE_STOP_SWIM
+            | opcode::SMSG_SPLINE_MOVE_SET_RUN_MODE
+            | opcode::SMSG_SPLINE_MOVE_SET_WALK_MODE
+            | opcode::SMSG_SPLINE_SET_WALK_SPEED
+            | opcode::SMSG_SPLINE_SET_RUN_SPEED
+            | opcode::SMSG_SPLINE_SET_RUN_BACK_SPEED
+            | opcode::SMSG_SPLINE_SET_SWIM_SPEED
+            | opcode::SMSG_SPLINE_SET_SWIM_BACK_SPEED
+            | opcode::SMSG_SPLINE_SET_TURN_RATE
+            | opcode::SMSG_SPLINE_SET_FLIGHT_SPEED
+            | opcode::SMSG_SPLINE_SET_FLIGHT_BACK_SPEED
             | opcode::SMSG_FORCE_MOVE_ROOT
             | opcode::SMSG_FORCE_MOVE_UNROOT
+            | opcode::SMSG_MOVE_SET_HOVER
+            | opcode::SMSG_MOVE_UNSET_HOVER
             | opcode::SMSG_MOVE_SET_CAN_FLY
             | opcode::SMSG_MOVE_UNSET_CAN_FLY
             | opcode::SMSG_FORCE_WALK_SPEED_CHANGE
@@ -764,8 +790,8 @@ impl TbcWorldEntry {
             | opcode::SMSG_INITIALIZE_FACTIONS
             | opcode::SMSG_SET_FACTION_VISIBLE
             | opcode::SMSG_SET_FACTION_ATWAR
-            | opcode::SMSG_PONG => Ok(crate::decode(messages::parse_server(op, &body)?)),
-            _ => Ok(messages::update_object::tbc::movement_relay(op, &body)?
+            | opcode::SMSG_PONG => Ok(crate::decode(messages::parse_server(op, body)?)),
+            _ => Ok(messages::update_object::tbc::movement_relay(op, body)?
                 .into_iter()
                 .collect()),
         }
@@ -1018,6 +1044,24 @@ mod tests {
         list.extend_from_slice(&realm);
         stream.write_all(&list).unwrap();
         key
+    }
+
+    #[test]
+    fn tbc_hover_grants_keep_the_packed_mover_and_ack_counter() {
+        let body = [0x81, 0x2a, 0xab, 0x78, 0x56, 0x34, 0x12];
+        for (op, expected) in [(0x00f4, true), (0x00f5, false)] {
+            let events = TbcWorldEntry::decode_scene_fallback(op, &body).unwrap();
+            assert!(matches!(
+                events.as_slice(),
+                [crate::SessionEvent::MoveMode {
+                    guid: 0xab00_0000_0000_002a,
+                    counter: 0x1234_5678,
+                    mode: messages::MoveMode::Hover,
+                    apply,
+                }] if *apply == expected
+            ));
+            assert!(TbcWorldEntry::decode_scene_fallback(op, &body[..6]).is_err());
+        }
     }
 
     #[test]

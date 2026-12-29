@@ -121,20 +121,30 @@ class LauncherTest(unittest.TestCase):
             script = shutil.copy2(Path(__file__).with_name("qa-macos.py"), root / "scripts")
             stub = root / "target/debug/benilla"
             stub.parent.mkdir(parents=True)
-            stub.write_text('#!/bin/sh\necho "$WOW_HOST"\n')
+            stub.write_text('#!/bin/sh\necho "$WOW_HOST|$BENILLA_TBC_WORLD_PORT"\n')
             stub.chmod(0o755)
-            env = dict(PATH=os.environ["PATH"], WOW_HOST="127.0.0.1:3724")
-            for port in ("3724", "23724"):
-                env["BENILLA_TBC_AUTH_PORT"] = port
-                job = subprocess.run([script, "play"], env=env, capture_output=True,
-                                     text=True, timeout=5)
-                if port == "23724":
-                    self.assertEqual(job.returncode, 0, job.stderr)
-                    self.assertEqual(job.stdout.strip(), "127.0.0.1:23724")
-                else:
+
+            def play(**ports):
+                env = dict(PATH=os.environ["PATH"], WOW_HOST="127.0.0.1:41000", **ports)
+                return subprocess.run([script, "play"], env=env, capture_output=True,
+                                      text=True, timeout=5)
+
+            default = play()
+            self.assertEqual(default.returncode, 0, default.stderr)
+            self.assertEqual(default.stdout.strip(), "|")
+            for port in ("3724", "41001"):
+                job = play(BENILLA_TBC_AUTH_PORT=port, BENILLA_TBC_WORLD_PORT="41002")
+                self.assertEqual(job.returncode, 0, job.stderr)
+                self.assertEqual(job.stdout.strip(), f"127.0.0.1:{port}|41002")
+            for name in ("BENILLA_TBC_AUTH_PORT", "BENILLA_TBC_WORLD_PORT"):
+                for port in ("", "0", "65536", "-1", "bad"):
+                    job = play(**{name: port})
                     self.assertNotEqual(job.returncode, 0)
-                    self.assertIn("Expected isolated QA auth port", job.stderr)
+                    self.assertIn(name, job.stderr)
                     self.assertFalse(job.stdout)
+            job = play(BENILLA_TBC_CHARACTER="Testchar")
+            self.assertNotEqual(job.returncode, 0)
+            self.assertIn("BENILLA_TBC_AUTH_PORT", job.stderr)
 
     def test_account_waiters_do_not_take_slots(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -151,7 +161,7 @@ class LauncherTest(unittest.TestCase):
                 job = subprocess.Popen(
                     [script], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE, text=True,
-                    env=dict(os.environ, BENILLA_TBC_AUTH_PORT="23724",
+                    env=dict(os.environ, BENILLA_TBC_AUTH_PORT="41001",
                              BENILLA_TBC_USER=user, BENILLA_QA_CLIENTS="2"),
                 )
                 jobs.append(job)
@@ -203,7 +213,7 @@ class LauncherTest(unittest.TestCase):
                         jobs.append(subprocess.Popen(
                             [script], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE, text=True,
-                            env=dict(os.environ, BENILLA_TBC_AUTH_PORT="23724",
+                            env=dict(os.environ, BENILLA_TBC_AUTH_PORT="41001",
                                      BENILLA_TBC_USER=f"client{index}", BENILLA_QA_CLIENTS="4"),
                         ))
                     for job in jobs:

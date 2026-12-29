@@ -10,7 +10,7 @@
 # path the whole workspace), the player tests to when `benilla-app` or `benilla-formats` is in
 # scope, and the engine boot to when `benilla-worldview` is. CHECK_FULL=1 checks the whole
 # workspace even with no changes.
-# Where the install resolves (WOW_DATA, or the resolver's own ladder), BENILLA_REQUIRE_DATA=1 turns
+# BENILLA_TBC_LOCAL_DATA checks the 8606 install. An explicit legacy WOW_DATA turns
 # an install-gated skip into a failure; where the addon corpus does (BENILLA_ADDON_CORPUS, or the
 # `wow-addons-vanilla` link), BENILLA_REQUIRE_CORPUS=1 does the same for a corpus-gated one. The
 # no-install rungs run only where some data was found: elsewhere the first run already had none.
@@ -146,14 +146,18 @@ if [ -z "$python" ]; then
 fi
 # doc-links: a doc link to a `crate::`, `super::`, `self::` or `Self::` path declared nowhere.
 run doc-links $python scripts/doc-links.py
+run message-catalog $python scripts/gen-message-catalog.py --check
 # pass-span-lint: a second `pass_span` on a render pass whose span is still open.
 run pass-span-lint $python scripts/pass-span-lint.py
 # ── The data ─────────────────────────────────────────────────────────────────────────────────────
-# The client's own resolver names the install, built beside `benilla` to reuse its dependencies;
-# the corpus is the override, else the checkout's link.
-wow_data=""
-if cargo build -q -p benilla -p benilla-formats --example where >/dev/null 2>&1; then
-    wow_data="$("${CARGO_TARGET_DIR:-target}/debug/examples/where" 2>/dev/null || true)"
+# The two builds have different table layouts. Never give an 8606 path to legacy tests.
+tbc_data="${BENILLA_TBC_LOCAL_DATA-}"
+if [ -n "$tbc_data" ]; then
+    run tbc-inventory cargo run --locked -p benilla-formats --example tbc_inventory -- --check
+fi
+wow_data="${WOW_DATA-}"
+if [ -n "$wow_data" ]; then
+    run legacy-data cargo run --locked -p benilla-formats --example where -- --legacy
 fi
 corpus="${BENILLA_ADDON_CORPUS-}"
 [ -z "${BENILLA_ADDON_CORPUS+set}" ] && [ -d "$root/wow-addons-vanilla" ] && corpus="$root/wow-addons-vanilla"
@@ -168,7 +172,7 @@ if [ -n "$wow_data" ]; then
         echo "check: NOTE — $wow_data has no enUS/ folder: install-gated data tests expect an enUS install (run scripts/gates.sh for the data-free gate)"
     fi
 else
-    echo "check: NOTE — no WoW install found (set WOW_DATA): install-gated tests skip on this machine"
+    echo "check: skipping optional legacy install tests (WOW_DATA unset)"
 fi
 if [ -n "$corpus" ]; then
     require_corpus=1
@@ -177,7 +181,7 @@ else
 fi
 # The data the check found, handed to every test so each reads the same install and corpus.
 with_data() {
-    env ${wow_data:+WOW_DATA="$wow_data"} ${corpus:+BENILLA_ADDON_CORPUS="$corpus"} \
+    env WOW_DATA="$wow_data" ${corpus:+BENILLA_ADDON_CORPUS="$corpus"} \
         ${require_data:+BENILLA_REQUIRE_DATA=1} ${require_corpus:+BENILLA_REQUIRE_CORPUS=1} \
         BENILLA_SKIP_LOG="$skips" "$@"
 }
@@ -188,9 +192,10 @@ report_skips test
 # The no-install rungs, as gates.sh runs them: `WOW_DATA=` is the resolver's "no install" even where
 # a `WoW` link is, so a test that reads the install without `wow_data_or_skip!` fails here.
 had_data=""
-if [ -n "$wow_data" ] || [ -n "$corpus" ]; then had_data=1; fi
+if [ -n "$tbc_data" ] || [ -n "$wow_data" ] || [ -n "$corpus" ]; then had_data=1; fi
 no_data() {
-    env -u BENILLA_REQUIRE_DATA -u BENILLA_REQUIRE_CORPUS -u BENILLA_SKIP_LOG WOW_DATA= \
+    env -u BENILLA_REQUIRE_DATA -u BENILLA_REQUIRE_CORPUS -u BENILLA_SKIP_LOG \
+        -u BENILLA_TBC_LOCAL_DATA -u BENILLA_TBC_DATA -u WOW_WORLDVIEW_TBC_DATA WOW_DATA= \
         BENILLA_ADDON_CORPUS= "$@"
 }
 if [ -n "$had_data" ]; then
@@ -223,7 +228,7 @@ fi
 if in_scope benilla-worldview; then
     # Beside `benilla`, so it reuses the dev build's dependencies (gates.sh says why).
     run enforcer-build cargo build -p benilla -p benilla-worldview
-    if [ -n "$wow_data" ]; then
+    if [ -n "$tbc_data" ] || [ -n "$wow_data" ]; then
         run enforcer env WOW_DATA="$wow_data" WOW_WORLDVIEW_CHECK=10 \
             "${CARGO_TARGET_DIR:-target}/debug/benilla-worldview"
     else

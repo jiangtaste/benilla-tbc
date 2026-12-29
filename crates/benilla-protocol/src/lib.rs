@@ -44,6 +44,11 @@ const MAX_CHALLENGE_DIALS: u32 = 8;
 /// Splits an optional `:port` off a host; one without a numeric port, a raw IPv6 address
 /// included, comes back whole with `default`.
 pub fn host_port(host: &str, default: u16) -> (&str, u16) {
+    if let Some((ip, port)) = host.strip_prefix('[').and_then(|s| s.split_once("]:")) {
+        if let (Ok(_), Ok(port)) = (ip.parse::<std::net::Ipv6Addr>(), port.parse::<u16>()) {
+            return (ip, port);
+        }
+    }
     match host.rsplit_once(':') {
         Some((h, p)) if !h.contains(':') => match p.parse::<u16>() {
             Ok(p) => (h, p),
@@ -326,6 +331,7 @@ mod host_port_tests {
 
     #[test]
     fn raw_ipv6_is_not_split() {
+        assert_eq!(host_port("[::1]:41004", AUTH_PORT), ("::1", 41004));
         assert_eq!(host_port("::1", 3724), ("::1", 3724));
     }
 

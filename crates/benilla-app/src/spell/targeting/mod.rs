@@ -645,6 +645,9 @@ impl ScriptCursor<'_, '_> {
     /// takes the socket and clears the word's glyph bit, and the emptied word commits (`0x80c596`).
     /// A word without the bit only keeps the socket, which nothing sends.
     pub(crate) fn place_glyph(&mut self, socket: u32, verdict: benilla_ui::script::GlyphPlacement) {
+        if crate::ui_script::is_tbc() {
+            return; // No glyph sockets or glyph-specific cast failures in 8606.
+        }
         let held = self.ladder.ground.pending();
         let Some((spell_id, commit, word)) = held else {
             return;

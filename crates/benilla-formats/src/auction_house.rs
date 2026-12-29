@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use anyhow::{Context, Result};
 use benilla_dbc::{FieldType, Schema, SchemaField};
 
-use crate::dbc::{parse, str_at, u32_at};
+use crate::dbc::{localized_str, parse, u32_at};
 use crate::Chain;
 
 const AUCTION_HOUSE: &str = "DBFilesClient\\AuctionHouse.dbc";
@@ -87,7 +87,7 @@ pub fn load_auction_houses(chain: &mut Chain) -> Result<AuctionHouseCatalog> {
                 faction,
                 deposit_percent,
                 cut_percent,
-                name: str_at(&rs, r, 4).unwrap_or_default(),
+                name: localized_str(chain, &rs, r, 4).unwrap_or_default(),
             },
         );
     }

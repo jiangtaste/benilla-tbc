@@ -11,8 +11,7 @@ fn main() -> anyhow::Result<()> {
     let y: f32 = args.next().ok_or_else(usage)?.parse()?;
     let radius: f32 = args.next().map_or(Ok(60.0), |r| r.parse())?;
 
-    let data = benilla_formats::wow_data().expect("no WoW install found (set $WOW_DATA)");
-    let mut chain = benilla_formats::open_chain(&data)?;
+    let mut chain = benilla_formats::Chain::open_tbc_data(None)?;
     let tiles = benilla_formats::MapTiles::load(&mut chain, &map)?;
     let (tx, ty) = tiles.tile_at(x, y);
     println!("{map}: pin ({x}, {y}) is tile {tx}_{ty}; scanning r={radius} yd across 3x3");

@@ -25,7 +25,7 @@ use super::{AudioListener, SoundConfig, SoundOutput};
 /// A displayed line's sound inside its display call (`0x5216f0`), ahead of the line's event: the
 /// row's error speech (`0x52172d` -> `0x986d00`) or its kit by name (`0x521765` -> `0x4c74a0`).
 pub(crate) fn play_line(world: &mut World, key: &'static str) {
-    let Some(record) = benilla_ui::messages::by_key(key) else {
+    let Some(record) = benilla_ui::messages::for_build(key, crate::ui_script::is_tbc()) else {
         return;
     };
     note_start(record.key);

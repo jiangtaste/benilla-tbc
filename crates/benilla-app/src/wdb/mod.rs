@@ -22,6 +22,11 @@ pub(crate) struct WdbPlugin;
 
 impl Plugin for WdbPlugin {
     fn build(&self, app: &mut App) {
+        // The disk codec and replay decoder below both use 12340 records. An
+        // 8606 session keeps live answers in memory and never touches that cache.
+        if crate::ui_script::is_tbc() {
+            return;
+        }
         app.insert_resource(load())
             .net_handler(SessionEventKind::QueryAnswer, on_query_answer)
             .net_handler(SessionEventKind::ClientCacheVersion, on_cache_version)

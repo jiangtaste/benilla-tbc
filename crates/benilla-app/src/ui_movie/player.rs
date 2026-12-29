@@ -286,7 +286,9 @@ pub(crate) fn seat_movie_host(world: &World, script: &mut UiScript) {
     };
     script.set_movie_host(Box::new(Host {
         shared: shared.clone(),
-        data: benilla_formats::wow_data(),
+        data: crate::ui_script::mounted_tbc_data()
+            .map(|(data, _)| data.to_path_buf())
+            .or_else(benilla_formats::wow_data),
         chain: world.get_resource::<WorldAssets>().map(|a| a.chain.clone()),
     }));
 }

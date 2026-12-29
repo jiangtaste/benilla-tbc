@@ -942,12 +942,18 @@ pub(crate) fn world_entry(world: &mut World) {
     crate::ui_arena_team::enter_world(world);
     crate::ui_guild_bank::enter_world(world);
     crate::ui_guild::enter_world(world);
-    crate::ui_calendar::enter_world(world);
-    crate::ui_rune::enter_world(world);
-    crate::ui_currency::enter_world(world);
-    crate::vehicle::enter_world(world);
+    // Build 8606 has no calendar, rune bar, currency tab or vehicle controls.
+    let tbc = crate::ui_script::is_tbc();
+    if !tbc {
+        crate::ui_calendar::enter_world(world);
+        crate::ui_rune::enter_world(world);
+        crate::ui_currency::enter_world(world);
+        crate::vehicle::enter_world(world);
+    }
     crate::ui_gm_ticket::enter_world(world);
-    crate::ui_instance::encounter_enter_world(world);
+    if !tbc {
+        crate::ui_instance::encounter_enter_world(world);
+    }
     crate::ui_script::live::fire_handler_events(world);
     // In combat at the entry, `PLAYER_REGEN_DISABLED` and protected actions barred (`0x52834a`), ahead of the corpse step (`0x528362`).
     if self_unit_flags(world).is_some_and(|f| f & UNIT_FLAG_IN_COMBAT != 0) {

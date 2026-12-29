@@ -280,6 +280,26 @@ pub(crate) fn root() -> Option<PathBuf> {
     crate::local_state::addons_dir()
 }
 
+/// Checked against the 8606 archive TOCs, including the separate crafting panel.
+const TBC_ADDONS: [&str; 16] = [
+    "Blizzard_AuctionUI",
+    "Blizzard_BattlefieldMinimap",
+    "Blizzard_BindingUI",
+    "Blizzard_CombatLog",
+    "Blizzard_CombatText",
+    "Blizzard_CraftUI",
+    "Blizzard_GMSurveyUI",
+    "Blizzard_GuildBankUI",
+    "Blizzard_InspectUI",
+    "Blizzard_ItemSocketingUI",
+    "Blizzard_MacroUI",
+    "Blizzard_RaidUI",
+    "Blizzard_TalentUI",
+    "Blizzard_TimeManager",
+    "Blizzard_TradeSkillUI",
+    "Blizzard_TrainerUI",
+];
+
 /// The 23 `Blizzard_*` addons a 3.3.5a chain carries (`Interface\AddOns\Blizzard_*\*.toc`, all
 /// `## Interface: 30300`), by folder name in ascending ASCII order. Probed against the chain.
 const BLIZZARD_ADDONS: [&str; 23] = [
@@ -308,11 +328,14 @@ const BLIZZARD_ADDONS: [&str; 23] = [
     "Blizzard_TrainerUI",
 ];
 
-/// The Blizzard addons the chain carries as registry rows: the LoadOnDemand ones for
-/// `UIParentLoadAddOn`, and `Blizzard_TokenUI`, which has no `## LoadOnDemand`, so the startup
-/// walk loads it (`0x5f7ff0`).
+/// Read only manifests for the active expansion. The TOC controls load-on-demand.
 fn chain_addons() -> Vec<Addon> {
-    BLIZZARD_ADDONS
+    let names: &[&str] = if super::is_tbc() {
+        &TBC_ADDONS
+    } else {
+        &BLIZZARD_ADDONS
+    };
+    names
         .iter()
         .filter_map(|name| {
             let bytes = super::reference_ui::read(&format!("Interface/AddOns/{name}/{name}.toc"))?;
@@ -332,7 +355,7 @@ fn chain_addons() -> Vec<Addon> {
 /// tail-inserts. That order is the Lua index space, and in the one shared Lua state it decides
 /// whose copy of a global wins.
 fn discover() -> Vec<Addon> {
-    // The archive pass, in `BLIZZARD_ADDONS` order: the shipped `patch.MPQ` listfile's too.
+    // The active build's archive pass runs before local addons.
     let mut found = chain_addons();
     // The loose pass, minus the names the archive registered.
     let seen: HashSet<String> = found.iter().map(|a| a.name.to_ascii_lowercase()).collect();
@@ -1045,7 +1068,33 @@ mod tests {
         );
     }
 
-    /// The registry's Blizzard rows are the built-ins the logon reports, name for name.
+    #[test]
+    fn tbc_addon_registry_includes_craft_and_excludes_later_panels() {
+        assert!(TBC_ADDONS.windows(2).all(|pair| pair[0] < pair[1]));
+        assert!(TBC_ADDONS.contains(&"Blizzard_CraftUI"));
+        for panel in [
+            "Blizzard_AchievementUI",
+            "Blizzard_GlyphUI",
+            "Blizzard_TokenUI",
+            "Blizzard_Calendar",
+        ] {
+            assert!(!TBC_ADDONS.contains(&panel));
+        }
+    }
+
+    #[test]
+    #[ignore = "needs a 2.4.3 Data directory"]
+    fn tbc_addon_manifests_match_the_mounted_20400_files() {
+        let chain = benilla_formats::Chain::open_tbc_data(None).unwrap();
+        for name in TBC_ADDONS {
+            let bytes = chain
+                .read(&format!(r"Interface\AddOns\{name}\{name}.toc"))
+                .unwrap();
+            let toc = Toc::parse(&benilla_ui::source::decode(&bytes));
+            assert_eq!(toc.interface_version(), 20400, "{name}");
+        }
+    }
+
     #[test]
     fn the_blizzard_rows_are_the_stock_secure_addons() {
         let secure: Vec<&str> = benilla_protocol::messages::STOCK_SECURE_ADDONS_WOTLK

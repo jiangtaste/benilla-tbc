@@ -15,8 +15,7 @@ fn px_per_yard(distance: f32) -> f32 {
 const CROSSING: f32 = 61.113;
 
 fn main() -> anyhow::Result<()> {
-    let data = benilla_formats::wow_data().expect("no WoW install found (set $WOW_DATA)");
-    let mut chain = benilla_formats::open_chain(&data)?;
+    let mut chain = benilla_formats::Chain::open_tbc_data(None)?;
     let catalog = benilla_formats::load_ground_effect_catalog(&mut chain)?;
 
     let mut models: BTreeSet<String> = BTreeSet::new();

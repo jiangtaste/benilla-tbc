@@ -78,8 +78,7 @@ fn main() -> anyhow::Result<()> {
         .next()
         .ok_or_else(|| anyhow::anyhow!("usage: wmo_mocv <wmo-path-or-substring> [gN | x,y,z]"))?;
     let filter = args.next();
-    let data = benilla_formats::wow_data().expect("no WoW install found (set $WOW_DATA)");
-    let mut chain = benilla_formats::open_chain(&data)?;
+    let mut chain = benilla_formats::Chain::open_tbc_data(None)?;
     // A `.wmo` argument is a literal path only if the chain has it; `stormwind.wmo` is a substring.
     let lower = pat.to_lowercase();
     let path = if lower.ends_with(".wmo") && chain.read_file(&lower).is_ok() {

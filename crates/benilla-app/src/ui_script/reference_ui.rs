@@ -1,4 +1,4 @@
-//! The stock 1.12 FrameXML this client runs off the player's own patch chain, as the third
+//! The stock FrameXML this client runs off the player's own patch chain, as the third
 //! [`super::addons::Source`]; the parse, `<Include>` and `<Script file=>` resolution and chunk
 //! naming are [`super::addons::Addon`]'s.
 //!
@@ -15,14 +15,28 @@ use bevy::prelude::*;
 
 use super::addons::{Addon, Source};
 
-static TBC_CHAIN: OnceLock<Arc<Chain>> = OnceLock::new();
+struct MountedTbc {
+    chain: Arc<Chain>,
+    data: std::path::PathBuf,
+}
 
-pub(crate) fn set_tbc_reference_chain(chain: Arc<Chain>) {
-    let _ = TBC_CHAIN.set(chain);
+static TBC_CHAIN: OnceLock<MountedTbc> = OnceLock::new();
+
+pub(crate) fn set_tbc_reference_chain(chain: Arc<Chain>, data: &std::path::Path) {
+    let _ = TBC_CHAIN.set(MountedTbc {
+        chain,
+        data: data.to_path_buf(),
+    });
 }
 
 pub(crate) fn is_tbc() -> bool {
     TBC_CHAIN.get().is_some()
+}
+
+/// Loose files must come from the same install and locale as the mounted MPQs.
+pub(crate) fn mounted_tbc_data() -> Option<(&'static std::path::Path, &'static str)> {
+    let mount = TBC_CHAIN.get()?;
+    Some((&mount.data, &mount.chain.locale().folder))
 }
 
 /// The addon name the stock files load under. FrameXML is not an addon: it gets no
@@ -270,26 +284,36 @@ fn read_loose(req: &str) -> Option<Vec<u8>> {
     if req.is_empty() || req.contains(['\\', '/']) || req.contains("..") {
         return None;
     }
-    static INDEX: OnceLock<std::collections::HashMap<String, std::path::PathBuf>> = OnceLock::new();
-    let index = INDEX.get_or_init(|| {
-        benilla_formats::wow_data()
-            .map(|data| {
-                let install = data.parent().map(std::path::Path::to_path_buf);
-                // `Data\` and its locale alternate, `Data\<locale>\`, where the login screen's
-                // agreements are.
-                let locale = benilla_formats::data_locale(&data)
-                    .ok()
-                    .map(|l| data.join(l));
-                let dirs: Vec<std::path::PathBuf> = install
-                    .into_iter()
-                    .chain(std::iter::once(data))
-                    .chain(locale)
-                    .collect();
-                loose_index(&dirs)
-            })
-            .unwrap_or_default()
-    });
+    type Index = std::collections::HashMap<String, std::path::PathBuf>;
+    static LOCAL: OnceLock<Index> = OnceLock::new();
+    static LEGACY: OnceLock<Index> = OnceLock::new();
+    let index = if let Some(mount) = TBC_CHAIN.get() {
+        LOCAL.get_or_init(|| install_index(&mount.data, Some(&mount.chain.locale().folder)))
+    } else {
+        LEGACY.get_or_init(|| {
+            benilla_formats::wow_data()
+                .map(|data| {
+                    let locale = benilla_formats::data_locale(&data).ok();
+                    install_index(&data, locale.as_deref())
+                })
+                .unwrap_or_default()
+        })
+    };
     std::fs::read(index.get(&req.to_ascii_lowercase())?).ok()
+}
+
+fn install_index(
+    data: &std::path::Path,
+    locale: Option<&str>,
+) -> std::collections::HashMap<String, std::path::PathBuf> {
+    let dirs: Vec<_> = data
+        .parent()
+        .into_iter()
+        .map(std::path::Path::to_path_buf)
+        .chain(std::iter::once(data.to_path_buf()))
+        .chain(locale.map(|name| data.join(name)))
+        .collect();
+    loose_index(&dirs)
 }
 
 /// The files directly in `dirs` by lowercased name, read once; an earlier directory wins a name
@@ -319,8 +343,8 @@ fn loose_index(
 /// the one [`benilla_assets`] holds: tests, the addon harness and a bare `UiScript` load the
 /// interface with no Bevy world to ask.
 pub(super) fn chain() -> Option<&'static Chain> {
-    if let Some(chain) = TBC_CHAIN.get() {
-        return Some(chain);
+    if let Some(mount) = TBC_CHAIN.get() {
+        return Some(&mount.chain);
     }
     static CHAIN: OnceLock<Option<Chain>> = OnceLock::new();
     CHAIN
@@ -573,8 +597,13 @@ mod tests {
         std::fs::write(data.join("Credits.html"), b"data").unwrap();
         std::fs::write(data.join("eula.html"), b"data").unwrap();
         std::fs::write(tmp.join("EULA.html"), b"root").unwrap();
-        let index = super::loose_index(&[tmp.clone(), data.clone()]);
+        std::fs::create_dir_all(data.join("zhCN")).unwrap();
+        std::fs::create_dir_all(data.join("enUS")).unwrap();
+        std::fs::write(data.join("zhCN/Credits_BC.html"), b"zhCN").unwrap();
+        std::fs::write(data.join("enUS/Credits_BC.html"), b"enUS").unwrap();
+        let index = super::install_index(&data, Some("zhCN"));
         let read = |name: &str| std::fs::read(&index[name]).unwrap();
+        assert_eq!(read("credits_bc.html"), b"zhCN");
         assert_eq!(read("credits.html"), b"data");
         assert_eq!(read("eula.html"), b"root");
         let _ = std::fs::remove_dir_all(&tmp);

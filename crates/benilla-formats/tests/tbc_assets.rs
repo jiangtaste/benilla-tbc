@@ -278,6 +278,36 @@ fn tbc_installed_locales_load_death_and_taxi_interface_data() {
 }
 
 #[test]
+fn tbc_realm_tabs_and_indoor_areas_use_the_installed_locale() {
+    let Some(data) = tbc_data() else { return };
+    let probe = Chain::open_tbc(&data, "zhCN").expect("mount an installed 8606 locale");
+    for &locale in &probe.locale().existing {
+        let mut chain = Chain::open_tbc(&data, locale).expect("mount locale");
+        let categories = benilla_formats::load_realm_categories(&mut chain).expect("realm tabs");
+        let tab = categories
+            .iter()
+            .find(|row| row.id == 1)
+            .expect("category 1");
+        let areas = benilla_formats::load_wmo_area_catalog(&mut chain).expect("indoor areas");
+        let inn = areas.default_row(53, 2).expect("Goldshire inn");
+        let hall = areas.group_row(59, 1, 1934).expect("abbey main hall");
+        assert!(!tab.name.is_empty(), "{locale} has an empty realm tab");
+        assert!(!inn.name.is_empty(), "{locale} has an empty inn name");
+        assert_eq!(hall.area_table_id, 24);
+        if locale == "zhCN" {
+            assert_eq!(tab.name, "开发");
+            assert_eq!(inn.name, "狮王之傲旅店");
+            assert_eq!(hall.name, "主厅");
+            assert!(areas
+                .group_row(59, 1, 1935)
+                .expect("unnamed room")
+                .name
+                .is_empty());
+        }
+    }
+}
+
+#[test]
 fn tbc_liquids_and_pet_loyalty_use_the_8606_layouts() {
     let Some(data) = tbc_data() else { return };
     let mut chain = Chain::open_tbc(&data, "zhCN").expect("open 8606 patch chain");

@@ -36,8 +36,7 @@ fn main() -> anyhow::Result<()> {
     // Class 7 is the character class (the `CharacterMediumLarge*` kits), 8 the small character.
     let class: u32 = args.next().map_or(Ok(7), |c| c.parse())?;
 
-    let data = benilla_formats::wow_data().expect("no WoW install found (set $WOW_DATA)");
-    let mut chain = benilla_formats::open_chain(&data)?;
+    let mut chain = benilla_formats::Chain::open_tbc_data(None)?;
     let cat = benilla_formats::load_footstep_catalog(&mut chain)?;
     let tiles = benilla_formats::MapTiles::load(&mut chain, &map)?;
 

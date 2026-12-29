@@ -8,8 +8,10 @@ Check archive order, mixed-version directory rejection and table definitions. Th
 
 ```sh
 cargo test --locked -p benilla-formats --lib tbc
-cargo test --locked -p benilla-formats --test dbc_coverage
+cargo test --locked -p benilla-formats --test dbc_coverage --test tbc_tools
 cargo test --locked -p benilla-protocol --lib tbc
+cargo test --locked -p benilla-app --lib endpoint_tests
+python3 -B scripts/gen-message-catalog.py --check
 ```
 
 ## Simplified Chinese data tests
@@ -23,8 +25,12 @@ Use a build 8606 installation with only the `zhCN` locale. This subshell clears 
   export BENILLA_TBC_LOCAL_DATA="/path/to/TBC/Data"
   export BENILLA_TBC_LOCALE=zhCN
   cargo run --locked -p benilla-formats --example which_archive
+  cargo run --locked -p benilla-formats --example tbc_inventory -- --check
   cargo test --locked -p benilla-formats --test tbc_assets
   cargo test --locked -p benilla-formats --lib tbc -- --include-ignored
+  cargo test --locked -p benilla-app --lib tbc -- --include-ignored
+  cargo test --locked -p benilla-app --test message_keys tbc -- --ignored
+  cargo test --locked -p benilla-app --example addon_harness mounted_tbc_surface -- --ignored
 )
 ```
 
@@ -41,4 +47,4 @@ Use a dedicated account on your [local test server](README.en.md). A second logi
 | Open the map, bags and skills | The current area, item icons and skill names appear. Closing the windows restores control. |
 | Log out to the character list and re-enter | The client returns to the list and reconnects without an unexpected disconnect or crash. |
 
-Auto-login can create a character. The isolated launcher `scripts/qa-macos.py play` requires `BENILLA_TBC_AUTH_PORT=23724` and directs both login modes to `127.0.0.1:23724`. Use the quick start for regular logins. Record the steps you ran and mark any skipped checks as unverified.
+The macOS QA launcher (`scripts/qa-macos.py play`) ignores inherited `WOW_HOST`. Interactive QA uses the standard login port by default. QA auto-login can create a character, so set `BENILLA_TBC_AUTH_PORT` explicitly for the intended test realm. Record which checks you actually ran.

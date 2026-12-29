@@ -8,8 +8,7 @@ fn main() -> anyhow::Result<()> {
     let arg = std::env::args()
         .nth(1)
         .ok_or_else(|| anyhow::anyhow!("usage: dump_model_anim <m2 path | substring>"))?;
-    let data = benilla_formats::wow_data().expect("no WoW install found (set $WOW_DATA)");
-    let chain = benilla_formats::open_chain(&data)?;
+    let chain = benilla_formats::Chain::open_tbc_data(None)?;
 
     // An exact path dumps in full; a substring sweep skips fully static models.
     let exact = chain.contains(&arg);

@@ -1,12 +1,11 @@
-//! `Cfg_Categories.dbc`, the realm list's category tabs. 12340's category set is every row in file
-//! order (`0x4df580` walks the whole table, no Region filter): column 0 is the id a realm's wire
-//! category byte is looked up by (`0x4db58f`), and the row's localized name, column 4, is the
-//! tab's label (`GetRealmCategories`, `0x4df110`, reads the in-memory record's `+0x10`).
+//! `Cfg_Categories.dbc` supplies the realm list's category tabs in file order.
+//! The realm's category byte identifies the row. Its sixteen localized names
+//! start at column 4 in build 8606.
 
 use anyhow::{Context, Result};
 use benilla_dbc::{FieldType, Schema, SchemaField};
 
-use crate::dbc::{parse, str_at, u32_at};
+use crate::dbc::{localized_str, parse, u32_at};
 use crate::Chain;
 
 const CFG_CATEGORIES: &str = "DBFilesClient\\Cfg_Categories.dbc";
@@ -16,7 +15,7 @@ const CFG_CATEGORIES: &str = "DBFilesClient\\Cfg_Categories.dbc";
 pub struct RealmCategory {
     /// Column 0, compared for equality with a realm's category byte.
     pub id: u32,
-    /// The enUS `Name_lang` slot, the column the reference reads on an enUS or enGB client.
+    /// The tab label in the active locale, with the first slot as a fallback.
     pub name: String,
     /// Column 1, the locales the category is for, one bit per locale index.
     pub locale_mask: u32,
@@ -51,7 +50,7 @@ pub fn load_realm_categories(chain: &mut Chain) -> Result<Vec<RealmCategory>> {
             Some(RealmCategory {
                 id: u32_at(r, 0)?,
                 // An empty name is pushed as the empty string; only a missing row reads "UNKNOWN".
-                name: str_at(&rs, r, 4).unwrap_or_default(),
+                name: localized_str(chain, &rs, r, 4).unwrap_or_default(),
                 locale_mask: u32_at(r, 1).unwrap_or(0),
                 flags: u32_at(r, 3).unwrap_or(0),
             })

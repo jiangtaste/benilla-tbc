@@ -572,7 +572,11 @@ pub use zone_text::ZoneTexts;
 
 use mlua::Lua;
 
+/// Set before the 8606 registrars run, including in the short-lived boot VM.
 pub(crate) struct TbcClient;
+
+/// The host may prepare FrameXML after construction. Do not reset manual group-search state.
+struct TbcBindingsInstalled;
 
 use crate::layout::Rect;
 use crate::order::ZTarget;
@@ -1235,7 +1239,8 @@ fn install_framescript(vm: VmKind, os: ClientOs) -> mlua::Result<Lua> {
 
 /// The in-game surface: everything the in-game UI's init registers past the shared registrars,
 /// the in-game widget types' method tables among it.
-fn install_in_game(lua: &Lua, tbc: bool) -> mlua::Result<()> {
+fn install_in_game(lua: &Lua) -> mlua::Result<()> {
+    let tbc = lua.app_data_ref::<TbcClient>().is_some();
     addon::install(lua)?;
     addon_message::install(lua)?;
     chat_send::install(lua)?;
@@ -1282,7 +1287,9 @@ fn install_in_game(lua: &Lua, tbc: bool) -> mlua::Result<()> {
     cvars::install(lua)?;
     sound::install_voice(lua)?;
     combat_log::install(lua)?;
-    battle_net::install(lua)?;
+    if !tbc {
+        battle_net::install(lua)?;
+    }
     autocomplete::install(lua)?;
     saved::install(lua)?;
     keybind::install(lua)?;
@@ -1296,7 +1303,9 @@ fn install_in_game(lua: &Lua, tbc: bool) -> mlua::Result<()> {
     container::install(lua)?;
     cursor::install(lua)?;
     spellbook::install(lua)?;
-    companion::install(lua)?;
+    if !tbc {
+        companion::install(lua)?;
+    }
     macros::install(lua)?;
     talent::install(lua)?;
     if !tbc {
@@ -1306,22 +1315,6 @@ fn install_in_game(lua: &Lua, tbc: bool) -> mlua::Result<()> {
     battlefield_score::install(lua)?;
     battlefield_queue::install(lua)?;
     battlefield_positions::install(lua)?;
-    // These registrars mix shared 8606 calls with later additions.
-    if tbc {
-        for name in [
-            "GMSurveyAnswer",
-            "GMSurveyNumAnswers",
-            "VehicleCameraZoomIn",
-            "VehicleCameraZoomOut",
-            "GetNumBattlefieldVehicles",
-            "GetBattlefieldVehicleInfo",
-            "GetActiveTalentGroup",
-            "SetActiveTalentGroup",
-            "GetNumTalentGroups",
-        ] {
-            lua.globals().raw_set(name, mlua::Value::Nil)?;
-        }
-    }
     arena_team::install(lua)?;
     unit_menu::install(lua)?;
     focus::install(lua)?;
@@ -1330,21 +1323,23 @@ fn install_in_game(lua: &Lua, tbc: bool) -> mlua::Result<()> {
     shapeshift::install(lua)?;
     if !tbc {
         rune::install(lua)?;
-    }
-    if !tbc {
         glyph::install(lua)?;
     }
     socket::install(lua)?;
-    refund::install(lua)?;
+    if !tbc {
+        refund::install(lua)?;
+    }
     title::install(lua)?;
     if !tbc {
         equipment_manager::install(lua)?;
+        currency::install(lua)?;
     }
-    currency::install(lua)?;
     spell_info::install(lua)?;
     totem::install(lua)?;
     tracking::install(lua)?;
-    multicast::install(lua)?;
+    if !tbc {
+        multicast::install(lua)?;
+    }
     pet::install(lua)?;
     gossip::install(lua)?;
     merchant::install(lua)?;
@@ -1364,8 +1359,8 @@ fn install_in_game(lua: &Lua, tbc: bool) -> mlua::Result<()> {
         barber::install(lua)?;
     }
     tradeskill::install(lua)?;
-    lfg::install(lua)?;
     if !tbc {
+        lfg::install(lua)?;
         calendar::install(lua)?;
     }
     reputation::install(lua)?;
@@ -1382,16 +1377,46 @@ fn install_in_game(lua: &Lua, tbc: bool) -> mlua::Result<()> {
     quest::install(lua)?;
     quest_log::install(lua)?;
     quest_watch::install(lua)?;
-    quest_poi::install(lua)?;
+    if !tbc {
+        quest_poi::install(lua)?;
+    }
     minimap::install(lua)?;
     cooldown_widget::install(lua)?;
-    quest_poi_frame::install(lua)?;
+    if !tbc {
+        quest_poi_frame::install(lua)?;
+    }
     tooltip::install(lua)?;
     worldmap::install(lua)?;
     worldstate::install(lua)?;
     net_stats::install(lua)?;
     debug_verbs::install(lua)?;
     spell_predicates::install(lua)?;
+    // These registrars mix shared 8606 calls with later additions.
+    if tbc {
+        for name in [
+            "GMSurveyAnswer",
+            "GMSurveyNumAnswers",
+            "VehicleCameraZoomIn",
+            "VehicleCameraZoomOut",
+            "GetNumBattlefieldVehicles",
+            "GetBattlefieldVehicleInfo",
+            "GetActiveTalentGroup",
+            "SetActiveTalentGroup",
+            "GetNumTalentGroups",
+            "GetDungeonDifficulty",
+            "GetRaidDifficulty",
+            "SetRaidDifficulty",
+            "CanChangePlayerDifficulty",
+            "HasLFGRestrictions",
+            "GetSocketItemRefundable",
+            "GetSocketItemBoundTradeable",
+            "GetHolidayBGHonorCurrencyBonuses",
+            "GetRandomBGHonorCurrencyBonuses",
+            "QuestPOIUpdateTexture",
+        ] {
+            lua.globals().raw_set(name, mlua::Value::Nil)?;
+        }
+    }
     Ok(())
 }
 
@@ -1405,15 +1430,18 @@ impl UiScript {
     /// [`Self::new`] answering as `os`'s build of the client, whatever this binary runs on.
     pub fn new_on(os: ClientOs) -> mlua::Result<UiScript> {
         let lua = install_framescript(VmKind::InGame, os)?;
-        install_in_game(&lua, false)?;
+        install_in_game(&lua)?;
         Ok(Self::host(lua))
     }
 
     /// An 8606 game VM, before the stock interface or any addon runs.
     pub fn new_tbc() -> mlua::Result<UiScript> {
         let lua = install_framescript(VmKind::InGame, ClientOs::NATIVE)?;
-        install_in_game(&lua, true)?;
-        Ok(Self::host(lua))
+        lua.set_app_data(TbcClient);
+        install_in_game(&lua)?;
+        let script = Self::host(lua);
+        script.install_tbc_bindings()?;
+        Ok(script)
     }
 
     /// The glue screens' VM, as the glue builder leaves its state before GlueXML loads: the base
@@ -1462,6 +1490,9 @@ impl UiScript {
 
     /// Install the 8606 signatures used by the in-game FrameXML.
     pub fn install_tbc_bindings(&self) -> mlua::Result<()> {
+        if self.lua().app_data_ref::<TbcBindingsInstalled>().is_some() {
+            return Ok(());
+        }
         party::install_tbc_ready_check(self.lua())?;
         unit_menu::install_tbc(self.lua())?;
         video_pairs::install_tbc(self.lua())?;
@@ -1519,7 +1550,9 @@ impl UiScript {
             end
         "#,
         )?;
-        self.set_tbc_client_identity()
+        self.set_tbc_client_identity()?;
+        self.lua().set_app_data(TbcBindingsInstalled);
+        Ok(())
     }
 
     /// Select the 8606 identity and the UI methods shared by GlueXML and FrameXML.
@@ -2313,6 +2346,25 @@ fn tbc_game_vm_exposes_only_the_shared_part_of_later_registrars() {
         "GetNumBattlefieldVehicles",
         "GetActiveTalentGroup",
         "GetRuneCooldown",
+        "BNConnected",
+        "BNGetNumFriends",
+        "GetNumCompanions",
+        "CallCompanion",
+        "GetCurrencyListSize",
+        "GetBackpackCurrencyInfo",
+        "GetMultiCastTotemSpells",
+        "GetContainerItemPurchaseInfo",
+        "GetSocketItemRefundable",
+        "JoinLFG",
+        "LFGTeleport",
+        "SearchLFGJoin",
+        "GetRaidDifficulty",
+        "SetRaidDifficulty",
+        "GetRandomBGHonorCurrencyBonuses",
+        "GetQuestLogSpecialItemInfo",
+        "QuestPOIUpdateIcons",
+        "QuestPOIUpdateTexture",
+        "QuestMapUpdateAllQuests",
     ] {
         assert!(!tbc.lua().globals().contains_key(key).unwrap(), "{key}");
         assert!(later.lua().globals().contains_key(key).unwrap(), "{key}");
@@ -2322,7 +2374,79 @@ fn tbc_game_vm_exposes_only_the_shared_part_of_later_registrars() {
         "LearnTalent",
         "CameraZoomIn",
         "GetNumBattlefieldPositions",
+        "GetPlayerBuff",
+        "GetCurrentDungeonDifficulty",
+        "SetDungeonDifficulty",
+        "GetLFGTypeEntries",
+        "LFGQuery",
+        "GetPetLoyalty",
+        "GetQuestLink",
+        "AddQuestWatch",
+        "GrantLevel",
+        "GetHonorCurrency",
+        "GetArenaCurrency",
     ] {
         assert!(tbc.lua().globals().contains_key(key).unwrap(), "{key}");
     }
+}
+
+#[test]
+fn tbc_boot_vm_uses_the_8606_addon_interface_before_framexml() {
+    let mut s = UiScript::new_tbc().unwrap();
+    assert_eq!(s.interface_version(), 20400);
+    let addon = |name: &str, interface| AddOnInfo {
+        name: name.into(),
+        interface,
+        enabled: true,
+        ..Default::default()
+    };
+    s.register_addons(
+        vec![addon("Current", 20400), addon("Later", 30300)],
+        None,
+        None,
+        None,
+    );
+    s.run(
+        r#"
+        local version, build, date, interface = GetBuildInfo()
+        assert(version == "2.4.3" and build == "8606" and interface == 20400)
+        assert(select(5, GetAddOnInfo("Current")) == 1)
+        assert(select(6, GetAddOnInfo("Later")) == "INTERFACE_VERSION")
+        SetLFGComment("manual search")
+        "#,
+    )
+    .unwrap();
+    s.install_tbc_bindings().unwrap();
+    s.run(r#"assert(select(9, GetLookingForGroup()) == "manual search")"#)
+        .unwrap();
+}
+
+#[test]
+fn tbc_tooltips_and_map_widgets_match_manual_group_search() {
+    let tbc = UiScript::new_tbc().unwrap();
+    let later = UiScript::new().unwrap();
+    for s in [&tbc, &later] {
+        s.run(
+            r#"
+            tip = CreateFrame("GameTooltip")
+            assert(tip.SetBagItem and tip.SetQuestLogItem and tip.SetSocketGem and tip.SetTalent)
+            "#,
+        )
+        .unwrap();
+    }
+    for key in [
+        "SetGlyph",
+        "SetEquipmentSet",
+        "SetCurrencyToken",
+        "SetBackpackToken",
+        "SetLFGDungeonReward",
+        "SetLFGCompletionReward",
+        "SetQuestLogSpecialItem",
+    ] {
+        let query = format!("return type(tip.{key}) == 'function'");
+        assert!(!tbc.eval::<bool>(&query).unwrap(), "{key}");
+        assert!(later.eval::<bool>(&query).unwrap(), "{key}");
+    }
+    assert!(tbc.run("CreateFrame('QuestPOIFrame')").is_err());
+    later.run("CreateFrame('QuestPOIFrame')").unwrap();
 }

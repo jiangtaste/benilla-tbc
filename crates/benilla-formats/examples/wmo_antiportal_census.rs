@@ -88,9 +88,7 @@ fn known_name(bit: u32) -> &'static str {
 }
 
 fn main() -> anyhow::Result<()> {
-    let data = benilla_formats::wow_data()
-        .ok_or_else(|| anyhow::anyhow!("no 1.12.1 install found (set $WOW_DATA)"))?;
-    let chain = Chain::open(&data)?;
+    let chain = Chain::open_tbc_data(None)?;
 
     // Every root `.wmo` the chain lists (a group file's stem ends `_NNN`, a root's does not); a
     // root absent from every listfile is missed.
@@ -204,7 +202,7 @@ fn main() -> anyhow::Result<()> {
     }
 
     // ==== headline ================================================================================
-    println!("==== WMO ANTIPORTAL census (1.12.1 / build 5875) ====\n");
+    println!("==== WMO ANTIPORTAL census (2.4.3 / build 8606) ====\n");
     println!(
         "roots: {roots_scanned} parsed / {} listed  (read failures {root_read_fail}, parse failures {root_parse_fail})",
         roots.len()
@@ -221,7 +219,7 @@ fn main() -> anyhow::Result<()> {
     );
     if batchless.is_empty() {
         println!(
-            "VERDICT: ZERO — no shipped 1.12.1 WMO authors an antiportal-shaped group. Every group \
+            "VERDICT: ZERO — no scanned 2.4.3 WMO authors an antiportal-shaped group. Every group \
 in the corpus that carries a MOGI bounding box also carries at least one MOBA render batch."
         );
     } else {

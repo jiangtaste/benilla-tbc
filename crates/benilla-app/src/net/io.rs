@@ -32,7 +32,7 @@ use crossbeam_channel::{Receiver, Sender};
 use super::{CharRequest, ClientCommand, ParkRequest, ParkSender, RealmRequest};
 
 mod tbc;
-pub(crate) use tbc::{local_tbc_world, LocalTbcLogin};
+pub(crate) use tbc::LocalTbcLogin;
 
 /// The inbound census: every packet off the world socket, and the unix ms of the latest, which
 /// tell a silent server from a dead socket for the runaway watch ([`crate::net::motion`]).
@@ -326,11 +326,11 @@ pub(super) struct NetHandles {
 pub(super) fn spawn_net(
     connect: bool,
     tbc: Option<crate::TbcSceneConnection>,
-    tbc_login: bool,
+    tbc_login: Option<LocalTbcLogin>,
 ) -> NetHandles {
     // The byte counters and the outbound opcode trace (tag `out`), armed before any thread can send.
     TRACE_OUT.store(benilla_assets::trace::enabled_for("out"), Ordering::Relaxed);
-    benilla_protocol::observe_sends(if tbc.is_some() || tbc_login {
+    benilla_protocol::observe_sends(if tbc.is_some() || tbc_login.is_some() {
         count_sent::<true>
     } else {
         count_sent::<false>
@@ -357,13 +357,14 @@ pub(super) fn spawn_net(
                 }
             })
             .expect("spawn 8606 world scene connection");
-    } else if tbc_login {
+    } else if let Some(login) = tbc_login {
         let clock = Arc::clone(&ping_clock);
         let abandon = Arc::clone(&login_abandon);
         thread::Builder::new()
             .name("wow-net-8606".into())
             .spawn(move || {
                 tbc::run(
+                    login,
                     Parks {
                         login_rx,
                         park_rx,
@@ -3868,20 +3869,14 @@ pub(super) fn writer_loop(
     }
 }
 
-// The common diagnostic table uses 12340 names. The 8606 writer sends
-// these commands at different numbers, including two server-only collisions.
+// The session build determines the meaning of every wire number.
 fn sent_opcode_name(opcode: u16, tbc: bool) -> &'static str {
-    use benilla_protocol::messages::opcode as op;
     if tbc {
-        match opcode {
-            op::CMSG_CHANNEL_DISPLAY_LIST_TBC => return "CMSG_CHANNEL_DISPLAY_LIST",
-            op::CMSG_SET_CHANNEL_WATCH_TBC => return "CMSG_SET_CHANNEL_WATCH",
-            op::CMSG_TOTEM_DESTROYED_TBC => return "CMSG_TOTEM_DESTROYED",
-            op::CMSG_REPORT_PVP_AFK_TBC => return "CMSG_REPORT_PVP_AFK",
-            _ => {}
-        }
+        benilla_protocol::tbc::opcode_name(opcode)
+    } else {
+        benilla_protocol::messages::opcode_name(opcode)
     }
-    benilla_protocol::messages::opcode_name(opcode).unwrap_or("?")
+    .unwrap_or("?")
 }
 
 /// One `out` trace line per client packet written to the world socket, whichever session or writer
@@ -4046,7 +4041,11 @@ mod rtt_tests {
     #[test]
     fn outbound_trace_uses_the_session_build() {
         for (number, name) in [
+            (0x035c, "CMSG_LFG_SET_AUTOJOIN"),
+            (0x0365, "CMSG_SET_LOOKING_FOR_MORE"),
             (0x03d1, "CMSG_CHANNEL_DISPLAY_LIST"),
+            (0x03e5, "CMSG_GUILD_BANKER_ACTIVATE"),
+            (0x03fc, "MSG_GUILD_PERMISSIONS"),
             (0x03e3, "CMSG_REPORT_PVP_AFK"),
             (0x03ee, "CMSG_SET_CHANNEL_WATCH"),
             (0x0413, "CMSG_TOTEM_DESTROYED"),
@@ -4058,6 +4057,7 @@ mod rtt_tests {
             super::sent_opcode_name(0x03e4, false),
             "CMSG_REPORT_PVP_AFK"
         );
+        assert_eq!(super::sent_opcode_name(0x0424, true), "?");
         assert_eq!(super::sent_opcode_name(0xffff, true), "?");
     }
 

@@ -209,6 +209,8 @@ fn a_create_with_the_ui_up_sends_the_entrys_parts_in_their_order() {
     use benilla_protocol::field::FIELD_UNIT_SUMMON;
     let (mut app, rx) = app();
     app.insert_resource(State::new(crate::char_select::ClientState::InWorld))
+        // This fixture exercises the later client's dungeon-finder requests.
+        .init_resource::<crate::ui_lfg::LfgEngine>()
         .init_resource::<crate::ui_mail::MailPending>()
         .init_resource::<crate::ui_battlefield::Battlefield>()
         .init_resource::<crate::ui_battlefield::StatusRequestOwed>()

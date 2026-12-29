@@ -75,9 +75,10 @@ pub fn run(build: BuildId) -> AppExit {
     }
 
     // The `mpq://` source must be registered before `AssetPlugin` (in `DefaultPlugins`) builds.
-    if let Some(data_dir) = std::env::var_os("WOW_WORLDVIEW_TBC_DATA") {
-        let locale =
-            std::env::var("WOW_WORLDVIEW_TBC_LOCALE").unwrap_or_else(|_| "enUS".to_owned());
+    if let Some(data_dir) = tbc_data() {
+        let locale = std::env::var("WOW_WORLDVIEW_TBC_LOCALE")
+            .or_else(|_| std::env::var("BENILLA_TBC_LOCALE"))
+            .unwrap_or_else(|_| "enUS".to_owned());
         if let Err(e) = benilla_assets::register_tbc_mpq_source(
             &mut app,
             std::path::Path::new(&data_dir),
@@ -191,6 +192,13 @@ fn end_check(
     }
 }
 
+/// Use the client's 8606 install unless the developer selected a viewer-specific one.
+fn tbc_data() -> Option<std::ffi::OsString> {
+    std::env::var_os("WOW_WORLDVIEW_TBC_DATA")
+        .or_else(|| std::env::var_os("BENILLA_TBC_LOCAL_DATA"))
+        .filter(|data| !data.is_empty())
+}
+
 /// Prints the check's verdict and makes it the process exit code.
 fn report_check(exit: AppExit) -> AppExit {
     let faults = FAULTS
@@ -209,7 +217,7 @@ fn report_check(exit: AppExit) -> AppExit {
         faults.len()
     );
     // A run with no install (`WOW_DATA=`) faults for a different reason, so it says which.
-    if benilla_formats::wow_data().is_none() {
+    if tbc_data().is_none() && benilla_formats::wow_data().is_none() {
         println!(
             "WORLDVIEW_CHECK ran with NO INSTALL: a fault here is a system taking a resource that \
              only exists when there is client data as a hard `Res`/`ResMut`. Take it as `Option` \

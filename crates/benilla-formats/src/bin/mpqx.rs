@@ -1,33 +1,39 @@
-//! Extraction helper: `mpqx [--tbc <locale>] <data-dir> <virtual-path> <out>`, read through the
-//! runtime's patch chain ([`benilla_formats::Chain`]). It exits 2 on a path the top archive
-//! delete-marks, which the client does not load.
+//! Read a file through the runtime's patch chain. A path deleted by a newer patch exits 2.
 
-use std::path::Path;
+use std::path::PathBuf;
 
+use anyhow::{Context, Result};
 use benilla_formats::Chain;
+use clap::Parser;
 
-fn main() {
-    let mut args = std::env::args().skip(1).peekable();
-    let tbc_locale = if args.peek().is_some_and(|arg| arg == "--tbc") {
-        args.next();
-        Some(args.next().expect("locale after --tbc"))
+/// Extract a file from a 2.4.3 (8606) Data directory or MPQ.
+#[derive(Parser)]
+struct Cli {
+    /// Override BENILLA_TBC_LOCALE for this 2.4.3 Data directory.
+    #[arg(long, value_name = "LOCALE", conflicts_with = "legacy")]
+    tbc: Option<String>,
+    /// Use the shared engine's build 12340 archive order for legacy fixtures.
+    #[arg(long)]
+    legacy: bool,
+    data: PathBuf,
+    virtual_path: String,
+    out: PathBuf,
+}
+
+fn main() -> Result<()> {
+    let cli = Cli::parse();
+    let chain = if cli.legacy {
+        Chain::open(&cli.data)?
+    } else if let Some(locale) = cli.tbc {
+        Chain::open_tbc(&cli.data, &locale)?
     } else {
-        None
+        Chain::open_tbc_data(Some(&cli.data))?
     };
-    let (data, vpath, out) = (
-        args.next().expect("data dir"),
-        args.next().expect("virtual path"),
-        args.next().expect("out path"),
-    );
-    let data = Path::new(&data);
-    let chain = match tbc_locale {
-        Some(locale) => Chain::open_tbc(data, &locale),
-        None => Chain::open(data),
-    }
-    .expect("open patch chain");
+    let vpath = cli.virtual_path;
+    let out = cli.out;
     match chain.read(&vpath) {
         Ok(bytes) => {
-            std::fs::write(&out, &bytes).expect("write");
+            std::fs::write(&out, &bytes).with_context(|| format!("writing {}", out.display()))?;
             let from = chain
                 .find_file_archive(&vpath)
                 .map(|p| p.display().to_string())
@@ -35,19 +41,17 @@ fn main() {
             println!(
                 "{} -> {} ({} bytes, from {})",
                 vpath,
-                out,
+                out.display(),
                 bytes.len(),
                 from
             );
+            Ok(())
         }
         // `Chain::read` names a delete-marked path in its error message.
         Err(e) if e.to_string().contains("deleted from patch chain") => {
             eprintln!("{e} — the client does not load this path");
             std::process::exit(2);
         }
-        Err(e) => {
-            eprintln!("{e}");
-            std::process::exit(1);
-        }
+        Err(e) => Err(e),
     }
 }

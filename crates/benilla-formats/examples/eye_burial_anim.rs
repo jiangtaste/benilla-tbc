@@ -158,8 +158,7 @@ fn main() -> anyhow::Result<()> {
         .next()
         .ok_or_else(|| anyhow::anyhow!("usage: eye_burial_anim <m2 path> [seq slot]"))?;
     let slot: usize = args.next().and_then(|s| s.parse().ok()).unwrap_or(0);
-    let data = benilla_formats::wow_data().expect("no WoW install found (set $WOW_DATA)");
-    let chain = benilla_formats::open_chain(&data)?;
+    let chain = benilla_formats::Chain::open_tbc_data(None)?;
     let bytes = benilla_formats::read_m2(&chain, &virt)?;
 
     let subs = benilla_formats::parse_m2_render_submeshes(&bytes, "", &[])?;

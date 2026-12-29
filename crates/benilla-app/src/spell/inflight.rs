@@ -171,7 +171,8 @@ pub(crate) fn clear_on_world_leave(mut pending: ResMut<PendingCast>) {
 }
 
 /// The cast cancel (`0x806200`) of each released record: `CMSG_CANCEL_CAST` with its count when its unit runs it or it is on-next-swing (`0x8062a6`-`0x8062fe`), the cast end (`0x806358`), the finish's selection update (`0x8054f0`), then the repeat stop both callers ask (`0x8063c5`, `0x80646b` -> `0x806375`).
-pub(crate) fn cancel_records(world: &mut World, records: &[(PendingRecord, u64)], wire_reason: u8) {
+pub(crate) fn cancel_records(world: &mut World, records: &[(PendingRecord, u64)]) {
+    let wire_reason = crate::ui_cast::cancel_reason(false, crate::ui_script::is_tbc());
     for &(record, unit) in records {
         let entity = world.resource::<GuidIndex>().0.get(&unit).copied();
         let running = entity
@@ -239,11 +240,8 @@ pub(crate) fn pet_setter_cancel(world: &mut World, changed: bool, handed: u64) {
         .into_iter()
         .map(|r| (r, handed))
         .collect();
-    cancel_records(world, &records, PET_CHANGE_REASON);
+    cancel_records(world, &records);
 }
-
-/// The pet setter's cancel reason (`0x8063c1`).
-const PET_CHANGE_REASON: u8 = 0x1b;
 
 /// Our queued on-next-swing spell (Heroic Strike, Cleave: `Attributes & 0x404`). The reference
 /// keeps it in the inflight id, and a new cast nests around it (the nested-cast push and pop); this
@@ -431,11 +429,6 @@ impl AutoRepeatActive {
 pub(crate) const SPELL_INTERRUPT_MOVEMENT: u32 = 0x1; // SpellRec+0x54 InterruptFlags (SPELL_INTERRUPT_FLAG_MOVEMENT)
 const CHANNEL_INTERRUPT_MOVING: u32 = 0x8; // SpellRec+0x5c ChannelInterruptFlags (AURA_INTERRUPT_MOVING_CANCELS)
 
-/// The wire reason the movement cancel ends the cast with (`0x8066ce`): `INTERRUPTED`.
-const MOVE_CANCEL_REASON: u8 = 0x28;
-/// The reason Esc (`0x809aa8`) and the controls clear (`0x5194cc` -> `0x8063c1`) cancel with: `FAILED_QUIET` (`0x7fee0f`).
-const STOP_CANCEL_REASON: u8 = 0x1b;
-
 /// What asked [`SelfCancel`] to cancel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum CancelBy {
@@ -515,11 +508,7 @@ impl SelfCancel<'_, '_> {
         let now = Instant::now();
         let self_e = self_guid.0.as_ref().and_then(|g| index.0.get(g)).copied();
         let moved = by == CancelBy::Moved;
-        let reason = if moved {
-            MOVE_CANCEL_REASON
-        } else {
-            STOP_CANCEL_REASON
-        };
+        let reason = crate::ui_cast::cancel_reason(moved, crate::ui_script::is_tbc());
         // Esc stops one thing, auto-repeat first.
         let esc = by == CancelBy::Esc;
         let esc = if esc && auto_repeat.0.is_some() {

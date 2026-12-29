@@ -3,7 +3,7 @@
 //!
 //! Each addon is surveyed in a fresh [`UiScript`] seated with the whole in-game interface (the
 //! stock FrameXML off the player's chain plus the files still ours), so one addon's failure cannot
-//! be charged to another. 12340 loads every addon into its one Lua state (`0x81acc9`), so a library
+//! be charged to another. The game loads every addon into one Lua state, so a library
 //! embedded in any addon is global to those after it; here it is not, and an addon relying on a
 //! sibling's copy fails. Every count is therefore a floor
 //! ([`dependency_tests::a_sibling_addons_embedded_library_is_invisible`]).
@@ -19,7 +19,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
 
+use benilla_formats::Chain;
 use benilla_ui::script::UiScript;
 use benilla_ui::toc::Toc;
 
@@ -31,8 +33,7 @@ mod probe_tests;
 pub mod render;
 #[cfg(test)]
 mod render_tests;
-/// The control for the one-VM-per-addon bound: the whole folder in one VM, as the 1.12 client runs
-/// it.
+/// The control for the one-VM-per-addon bound: the whole folder in one VM.
 pub mod together;
 /// The use column: does what the addon drew survive being touched.
 mod use_probe;
@@ -44,20 +45,64 @@ pub use render::{Drew, RenderReport};
 use use_probe::measure_use;
 pub use use_probe::{UseReport, Used, MAX_USE_TARGETS};
 
+// FrameXML and the session catalogues must use the same archives and locale.
+static TBC_CHAIN: OnceLock<Arc<Chain>> = OnceLock::new();
+
+/// Mount the configured 8606 installation before the first survey or probe. Standalone
+/// library tests leave the process-wide UI mount untouched.
+pub fn mount_tbc_from_env() -> anyhow::Result<Option<&'static str>> {
+    if !crate::ui_script::is_tbc() {
+        let Some(data) = std::env::var_os("BENILLA_TBC_LOCAL_DATA") else {
+            return Ok(None);
+        };
+        let data = Path::new(&data);
+        let wanted = std::env::var("BENILLA_TBC_LOCALE")
+            .ok()
+            .or_else(|| crate::cvars::boot_cvar("locale"))
+            .unwrap_or_else(|| "enUS".into());
+        let chain = Arc::new(Chain::open_tbc(data, &wanted)?);
+        let locale = benilla_formats::boot_mounted_locale(chain.locale());
+        benilla_ui::locale::set(locale.index, &locale.existing);
+        crate::locale_names::boot(locale, Some(&chain));
+        crate::ui_script::set_tbc_reference_chain(chain.clone(), data);
+        let _ = TBC_CHAIN.set(chain);
+    }
+    Ok(crate::ui_script::mounted_tbc_data().map(|(_, locale)| locale))
+}
+
+fn session_chain() -> Option<Chain> {
+    if let Some((data, locale)) = crate::ui_script::mounted_tbc_data() {
+        // A host embedding the harness may have mounted its own chain before our entry point.
+        return match TBC_CHAIN.get() {
+            Some(chain) => Some(chain.as_ref().clone()),
+            None => Chain::open_tbc(data, locale).ok(),
+        };
+    }
+    benilla_formats::open_chain(&benilla_formats::wow_data()?).ok()
+}
+
+fn new_vm() -> mlua::Result<UiScript> {
+    if crate::ui_script::is_tbc() {
+        UiScript::new_tbc()
+    } else {
+        UiScript::new()
+    }
+}
+
 /// What one addon did.
 #[derive(Debug, Clone, Default)]
 pub struct AddonReport {
     pub name: String,
-    /// `## Interface`, as written (3.3.5a is `30300`); other values are not refused.
+    /// `## Interface`, as written (2.4.3 is `20400`); other values are not refused.
     pub interface: Vec<u32>,
     /// No manifest entry raised, failed to parse or dropped a frame. An entry naming no file does
-    /// not count: the 1.12 client logs `Couldn't open %s` and carries on; its row stays in
+    /// not count: the client logs `Couldn't open %s` and carries on; its row stays in
     /// [`Self::errors`].
     pub loaded: bool,
     /// Load errors, verbatim, tagged by file.
     pub errors: Vec<String>,
     /// Manifest entries the addon's own package does not contain, also in [`Self::errors`]: the
-    /// package's fault, since the 1.12 client logs `Couldn't open %s` and carries on, as ours does.
+    /// package's fault, since the client logs `Couldn't open %s` and carries on, as ours does.
     pub absent_own_files: Vec<String>,
     /// Manifest entries resolving outside the addon's folder, as resolved paths (the `..` collapsed
     /// as the reference does), that neither the AddOns tree nor the patch chain holds: the addon
@@ -239,7 +284,7 @@ fn survey_one(
         .collect();
 
     // A VM with our whole interface under it (see the module doc).
-    let mut script = match UiScript::new() {
+    let mut script = match new_vm() {
         Ok(s) => s,
         Err(e) => {
             return AddonReport {
@@ -966,11 +1011,9 @@ pub fn framexml_digest() -> String {
     crate::ui_script::framexml_digest()
 }
 
-/// Every name our VM publishes into `_G`, with its Lua type, with no addons loaded: our side of the
-/// diff against the 1.12 client's in-world `_G` (`reference/12340/globals.tsv`). Dumped in Lua,
-/// since `_G` is what an addon sees.
+/// The mounted VM's `_G` names and Lua types, before any third-party addon loads.
 pub fn surface() -> Vec<(String, String)> {
-    let Ok(mut script) = UiScript::new() else {
+    let Ok(mut script) = new_vm() else {
         return Vec::new();
     };
     script.set_instruction_budget(ADDON_INSTRUCTION_BUDGET);
@@ -1009,11 +1052,9 @@ pub fn seated_with_global_strings() -> bool {
 
 /// The real `GlobalStrings.lua`, read once per process, or `None` with no install.
 fn global_strings() -> Option<&'static str> {
-    use std::sync::OnceLock;
     static SRC: OnceLock<Option<String>> = OnceLock::new();
     SRC.get_or_init(|| {
-        let data = benilla_formats::wow_data()?;
-        let mut chain = benilla_formats::open_chain(&data).ok()?;
+        let mut chain = session_chain()?;
         let bytes = chain
             .read_file("Interface\\FrameXML\\GlobalStrings.lua")
             .ok()?;
@@ -1250,12 +1291,11 @@ fn seat_a_session(script: &mut UiScript) {
 
     // ── The login-scoped catalogues ──
     //
-    // Answered from DBCs with no session behind them, off the player's own chain. The
-    // `SMSG_ADDON_INFO` reply is seated empty: the Lua index space (`GetNumAddOns`, the index form
-    // of every AddOn verb) is built only when the server answers, which an in-world client always
-    // had, and no corpus addon is `## Secure:`. The auction class tree (`ItemClass.dbc` in the
-    // browse menu's order) is read at file scope, as by `Auctioneer`'s `AucCore.lua:105`.
-    script.note_addon_info_reply(&[]);
+    // The 8606 local session indexes loose addons without a server reply. The shared
+    // client waits for one, so its synthetic session still gets the empty reply.
+    if !crate::ui_script::is_tbc() {
+        script.note_addon_info_reply(&[]);
+    }
     script.set_auction_item_classes(auction_item_classes());
     // No talent state: the talent tabs build at the world entry (`0x528235`), after the addons
     // load, so a file-scope talent read answers the placeholder (`0x5c7c49`).
@@ -1264,13 +1304,9 @@ fn seat_a_session(script: &mut UiScript) {
 /// The auction browse tree, read once off the player's chain by the builder the live client
 /// uses (`ui_auction::categories`); empty with no install.
 fn auction_item_classes() -> Vec<benilla_ui::script::AuctionCategory> {
-    use std::sync::OnceLock;
     static TREE: OnceLock<Vec<benilla_ui::script::AuctionCategory>> = OnceLock::new();
     TREE.get_or_init(|| {
-        let Some(data) = benilla_formats::wow_data() else {
-            return Vec::new();
-        };
-        let Ok(mut chain) = benilla_formats::open_chain(&data) else {
+        let Some(mut chain) = session_chain() else {
             return Vec::new();
         };
         let classes = benilla_formats::load_item_classes(&mut chain)
@@ -1403,7 +1439,7 @@ fn load_addon_files(script: &UiScript, root: &Path, name: &str, toc: &Toc) -> Fi
                     script.report_warning(&format!("{file}: {w}"));
                 }
                 // A file the document named that the provider lacks: recorded as absent, own or
-                // foreign, never as raised; the 1.12 client logs `Couldn't open %s` for an
+                // foreign, never as raised; the client logs `Couldn't open %s` for an
                 // `<Include>` and `Error loading %s` for a `<Script file=>`, and carries on.
                 for m in report.missing_files {
                     let own = m
@@ -3040,7 +3076,7 @@ mod dependency_tests {
     }
 
     /// A manifest entry with no file is split by whose package is short: `own`, a `.toc` listing a
-    /// file its folder lacks (the 1.12 client logs `Couldn't open %s` and carries on), or
+    /// file its folder lacks (the client logs `Couldn't open %s` and carries on), or
     /// `foreign`, a `..` entry into a folder not installed. The two never merge.
     #[test]
     fn an_absent_manifest_entry_is_attributed_to_whose_package_is_short() {
