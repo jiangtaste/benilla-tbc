@@ -1,0 +1,12 @@
+{
+  "title": "Cargo lint tables",
+  "type": "object",
+  "additionalProperties": {
+    "type": "object",
+    "x-tombi-table-keys-order": "version-sort",
+    "x-tombi-additional-key-label": "lint_name",
+    "additionalProperties": {
+      "$ref": "tombi://www.schemastore.org/cargo.json#/definitions/Lint"
+    }
+  }
+}

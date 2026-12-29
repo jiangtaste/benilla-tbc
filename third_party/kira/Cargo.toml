@@ -13,7 +13,7 @@
 edition = "2024"
 name = "kira"
 version = "0.12.4"
-authors = ["Andrew Minnich <aminnich3@gmail.com>"]
+# Upstream author: Andrew Minnich <aminnich3@gmail.com>
 build = false
 autolib = false
 autobins = false
@@ -130,18 +130,6 @@ wav = [
 [lib]
 name = "kira"
 path = "src/lib.rs"
-
-[[test]]
-name = "change_sample_rate"
-path = "tests/change_sample_rate.rs"
-
-[[test]]
-name = "streaming_sound_stops_on_error"
-path = "tests/streaming_sound_stops_on_error.rs"
-
-[[test]]
-name = "sync_send"
-path = "tests/sync_send.rs"
 
 [dependencies.assert_no_alloc]
 version = "1.1.2"

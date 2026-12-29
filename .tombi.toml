@@ -1,0 +1,11 @@
+# Validate lint levels with Tombi's bundled Cargo schema, even when the
+# separate Rust and Clippy catalogs on SchemaStore are unreachable.
+[[schemas]]
+path = ".cargo/lints.schema.json"
+include = ["Cargo.toml"]
+root = "workspace.lints"
+
+[[schemas]]
+path = ".cargo/lints.schema.json"
+include = ["third_party/*/Cargo.toml"]
+root = "lints"

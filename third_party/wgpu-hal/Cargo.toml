@@ -14,7 +14,7 @@ edition = "2021"
 rust-version = "1.82.0"
 name = "wgpu-hal"
 version = "27.0.4"
-authors = ["gfx-rs developers"]
+# Upstream author: gfx-rs developers
 build = "build.rs"
 autolib = false
 autobins = false
