@@ -1588,14 +1588,6 @@ pub enum SessionEvent {
     Pong {
         sequence: u32,
     },
-    /// A Warden check's Lua chunk, for the bound script executor (`0x819210`) to run in the UI's
-    /// state as secure code. Emitted by the IO thread, never wire-decoded.
-    WardenScript {
-        chunk: String,
-    },
-    /// Warden data off the world stream queued replies: the writer sends them, after any
-    /// [`Self::WardenScript`] ahead of this. Emitted by the IO thread, never wire-decoded.
-    WardenReplies,
     /// Our speed changed (`SMSG_FORCE_*_SPEED_CHANGE`): ack `counter`, the exact `speed` and a live
     /// `MovementInfo`, or vmangos flags anticheat in about 4 s (`CheckPendingMovementChanges`).
     ForceSpeedChange {

@@ -17,6 +17,8 @@ unset BENILLA_TBC_CHARACTER
 cargo run --locked -p benilla --bin benilla
 ```
 
+默认构建和无人值守测试都需要 `BENILLA_TBC_LOCAL_DATA`。客户端不会从 `WOW_DATA` 或 `WOW_INSTALL` 自动选择其他版本。当前仅保留 [Warden 接口](docs/README.md#warden)，请使用无需 Warden 验证的测试服。
+
 首次运行需要编译依赖。登录服默认使用 `127.0.0.1:3724`，世界服使用服务器列表返回的端口，缺省时用 `8085`。通过 SSH 隧道连接时，可用 `BENILLA_TBC_AUTH_PORT` 和 `BENILLA_TBC_WORLD_PORT` 指定本地转发端口。两者都只接受数字回环地址。
 
 [配置与排错](docs/README.md) · [开发指南](docs/CONTRIBUTING.md) · [测试清单](docs/METHOD.md)

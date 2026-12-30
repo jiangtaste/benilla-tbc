@@ -8,7 +8,7 @@ use super::WorldWriter;
 
 impl WorldWriter {
     /// Join a channel; the client joins zone channels this way ("General - Elwynn Forest"), with
-    /// its `ChatChannels.dbc` id ([`messages::join_channel_wotlk`]).
+    /// its `ChatChannels.dbc` id ([`messages::join_channel_with_id`]).
     pub fn join_channel(
         &mut self,
         name: &str,
@@ -17,13 +17,13 @@ impl WorldWriter {
         auto_joined: bool,
         voice: bool,
     ) -> Result<()> {
-        let body = messages::join_channel_wotlk(channel_id, auto_joined, voice, name, password);
+        let body = messages::join_channel_with_id(channel_id, auto_joined, voice, name, password);
         self.send(opcode::CMSG_JOIN_CHANNEL, &body)
     }
 
     /// Leave a channel (`CMSG_LEAVE_CHANNEL`), naming its `ChatChannels.dbc` id.
     pub fn leave_channel(&mut self, name: &str, channel_id: u32) -> Result<()> {
-        let body = messages::leave_channel_wotlk(channel_id, name);
+        let body = messages::leave_channel_with_id(channel_id, name);
         self.send(opcode::CMSG_LEAVE_CHANNEL, &body)
     }
 

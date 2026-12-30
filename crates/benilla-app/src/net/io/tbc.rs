@@ -103,6 +103,8 @@ impl LocalTbcLogin {
         realm: &RealmInfo,
         user: &str,
         key: &[u8; 40],
+        on_event: &mut dyn FnMut(benilla_protocol::WorldConnectEvent),
+        canceled: &dyn Fn() -> bool,
     ) -> Result<TbcWorldEntry> {
         let addons = [benilla_protocol::messages::SecureAddon {
             name: "BenillaLocal",
@@ -110,7 +112,16 @@ impl LocalTbcLogin {
             modulus_crc: 0,
             url_crc: 0,
         }];
-        TbcWorldEntry::authenticate(self.world_address(&realm.address)?, user, key, &addons)
+        TbcWorldEntry::connect_checked(
+            self.world_address(&realm.address)?,
+            user,
+            key,
+            &addons,
+            crate::TBC_WARDEN.get_or_init(|| None).as_deref(),
+            crate::TBC_IMAGE_CHECK.get_or_init(|| None).clone(),
+            on_event,
+            canceled,
+        )
     }
 }
 
@@ -126,6 +137,46 @@ fn authenticate(request: &LoginRequest) -> Result<Logon> {
     )
 }
 
+pub(crate) fn warden_message(err: &anyhow::Error, locale: &str) -> Option<&'static str> {
+    let chinese = locale.eq_ignore_ascii_case("zhCN");
+    if err.is::<benilla_protocol::world::TbcIntegrityFailed>() {
+        Some(if chinese {
+            "本机客户端完整性复检失败，已关闭连接。请检查程序签名及构建指纹。"
+        } else {
+            "Local integrity recheck failed. Connection closed. Check the client signature and build pin."
+        })
+    } else if err.is::<benilla_protocol::world::TbcWardenRequired>() {
+        Some(if chinese {
+            "此服务器要求 Warden 验证。当前客户端缺少适用于 2.4.3（8606）的 Warden 组件，连接已关闭。"
+        } else {
+            "This realm requires Warden. This client has no Warden provider for 2.4.3 (8606). The connection was closed."
+        })
+    } else if err.is::<benilla_protocol::world::TbcWardenRefused>() {
+        Some(if chinese {
+            "Warden 组件无法完成 2.4.3（8606）验证，连接已关闭。"
+        } else {
+            "The Warden provider could not complete verification for 2.4.3 (8606). The connection was closed."
+        })
+    } else {
+        None
+    }
+}
+
+pub(super) fn warden_failure(err: &anyhow::Error) -> bool {
+    warden_message(err, "enUS").is_some()
+}
+
+pub(super) fn disconnected(events: &Sender<SessionEvent>, err: &anyhow::Error, phase: &str) {
+    // Report the terminal cause before cleanup so unattended mode drops its credentials.
+    if warden_failure(err) {
+        failed(events, err);
+    }
+    let _ = events.send(SessionEvent::Disconnected {
+        reason: format!("8606 {phase}: {err:#}"),
+        end: SessionEnd::Lost,
+    });
+}
+
 fn failed(events: &Sender<SessionEvent>, err: &anyhow::Error) {
     let dial = err.downcast_ref::<benilla_protocol::DialFailure>().cloned();
     let refusal = err
@@ -138,10 +189,11 @@ fn failed(events: &Sender<SessionEvent>, err: &anyhow::Error) {
             err.downcast_ref::<benilla_protocol::WorldAuthReject>()
                 .map(|r| LoginRefusal::World(r.code))
         });
+    let message = warden_message(err, &benilla_formats::client_locale().folder);
     let _ = events.send(SessionEvent::LoginFailed {
         refusal,
-        reason: format!("{err:#}"),
-        terminal: false,
+        reason: message.map_or_else(|| format!("{err:#}"), str::to_owned),
+        terminal: message.is_some(),
         dial,
     });
 }
@@ -204,11 +256,38 @@ pub(super) fn run(
             if canceled(generation) {
                 continue;
             }
-            let mut session = match login.world(&realm, &request.user, &logon.session_key) {
+            let connect = |key: &[u8; 40]| {
+                let _ = events.send(SessionEvent::LoginStage {
+                    stage: LoginStage::Handshaking,
+                });
+                login.world(
+                    &realm,
+                    &request.user,
+                    key,
+                    &mut |event| {
+                        use benilla_protocol::WorldConnectEvent;
+                        let update = match event {
+                            WorldConnectEvent::Connected => SessionEvent::LoginStage {
+                                stage: LoginStage::WorldConnected,
+                            },
+                            WorldConnectEvent::Queued(position) => SessionEvent::LoginQueued {
+                                position,
+                                realm: Some(realm.name.clone()),
+                            },
+                        };
+                        let _ = events.send(update);
+                    },
+                    &|| canceled(generation),
+                )
+            };
+            let mut session = match connect(&logon.session_key) {
                 Ok(session) => session,
                 Err(err) => {
                     if !canceled(generation) {
                         failed(&events, &err);
+                    }
+                    if warden_failure(&err) {
+                        continue 'login;
                     }
                     continue;
                 }
@@ -222,7 +301,7 @@ pub(super) fn run(
                     realm: realm.clone(),
                     epoch,
                     generation,
-                    expansion: 1,
+                    expansion: session.expansion(),
                 })
                 .is_err()
             {
@@ -245,6 +324,9 @@ pub(super) fn run(
             if !parks.screen_asks_roster.load(Ordering::SeqCst) {
                 if let Err(err) = park.list(&mut session, RosterCause::Park) {
                     failed(&events, &err);
+                    if warden_failure(&err) {
+                        continue 'login;
+                    }
                     continue;
                 }
             }
@@ -262,14 +344,12 @@ pub(super) fn run(
                             commands.clone(),
                             &ping_clock,
                         )
-                        .and_then(|()| login.world(&realm, &request.user, &park.logon.session_key))
+                        .and_then(|()| connect(&park.logon.session_key))
                         {
                             Ok(new) => session = new,
+                            Err(_) if canceled(generation) => continue 'login,
                             Err(err) => {
-                                let _ = events.send(SessionEvent::Disconnected {
-                                    reason: format!("8606 world scene: {err:#}"),
-                                    end: SessionEnd::Lost,
-                                });
+                                disconnected(&events, &err, "world scene");
                                 continue 'login;
                             }
                         }
@@ -277,10 +357,7 @@ pub(super) fn run(
                     Err(err) => {
                         warn!("net: 8606 character selection: {err:#}");
                         let _ = events.send(SessionEvent::RosterFailed { epoch });
-                        let _ = events.send(SessionEvent::Disconnected {
-                            reason: format!("8606 character selection: {err:#}"),
-                            end: SessionEnd::Lost,
-                        });
+                        disconnected(&events, &err, "character selection");
                         continue 'login;
                     }
                 }
@@ -333,6 +410,10 @@ impl RosterPark<'_> {
                     Ok(message) => message,
                     Err(_) => return Ok(Pick::Realm(LogonAnswer::Exit)),
                 },
+                default(session.roster_poll_delay()) => {
+                    session.poll_roster()?;
+                    continue;
+                }
             };
             let (action, code, success) = match message {
                 ParkRequest::Realm(RealmRequest::Refresh) => {
@@ -444,5 +525,54 @@ mod endpoint_tests {
             assert!(LocalTbcLogin::resolve(Some(addr), None, None).is_err());
             assert!(login.world_address(addr).is_err());
         }
+    }
+}
+
+#[cfg(test)]
+mod warden_tests {
+    use super::*;
+
+    #[test]
+    fn tbc_warden_message_has_no_raw_transport_details() {
+        let missing =
+            anyhow::Error::new(benilla_protocol::world::TbcWardenRequired).context("private");
+        let refused =
+            anyhow::Error::new(benilla_protocol::world::TbcWardenRefused).context("private");
+        for locale in ["zhCN", "enUS"] {
+            let a = warden_message(&missing, locale).unwrap();
+            let b = warden_message(&refused, locale).unwrap();
+            assert_ne!(a, b);
+            assert!([a, b]
+                .iter()
+                .all(|msg| msg.contains("8606") && !msg.contains("private")));
+        }
+        assert!(warden_message(&missing, "zhCN").unwrap().contains("缺少"));
+        assert!(warden_message(&anyhow::anyhow!("IO error"), "enUS").is_none());
+    }
+
+    #[test]
+    fn tbc_warden_errors_are_terminal_even_with_transport_context() {
+        let (tx, rx) = crossbeam_channel::unbounded();
+        for error in [
+            anyhow::Error::new(benilla_protocol::world::TbcIntegrityFailed),
+            anyhow::Error::new(benilla_protocol::world::TbcWardenRequired),
+            anyhow::Error::new(benilla_protocol::world::TbcWardenRefused),
+        ] {
+            disconnected(&tx, &error.context("character list"), "roster");
+            assert!(matches!(
+                rx.try_recv(),
+                Ok(SessionEvent::LoginFailed { terminal: true, .. })
+            ));
+            assert!(matches!(
+                rx.try_recv(),
+                Ok(SessionEvent::Disconnected { .. })
+            ));
+        }
+        disconnected(&tx, &anyhow::anyhow!("connection lost"), "scene");
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(SessionEvent::Disconnected { .. })
+        ));
+        assert!(rx.is_empty());
     }
 }

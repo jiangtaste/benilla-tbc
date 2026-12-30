@@ -132,11 +132,11 @@ pub fn leave_channel(name: &str) -> Vec<u8> {
     cstrings_body(&[name])
 }
 
-/// 3.3.5a's `CMSG_JOIN_CHANNEL` body, as the 12340 client builds it: `u32` the `ChatChannels.dbc`
+/// `CMSG_JOIN_CHANNEL` in 8606 and 12340 (CMaNGOS HandleJoinChannelOpcode): `u32` the `ChatChannels.dbc`
 /// id of a built-in channel (0 for a custom one), `u8` 1 when the client joins on its own (the zone
 /// walk and the login re-join) and 0 for a Lua join, `u8` the voice flag, then the name and
 /// password.
-pub fn join_channel_wotlk(
+pub fn join_channel_with_id(
     channel_id: u32,
     auto_joined: bool,
     voice: bool,
@@ -150,8 +150,8 @@ pub fn join_channel_wotlk(
     body
 }
 
-/// 3.3.5a's `CMSG_LEAVE_CHANNEL` body: `u32` the channel's id (0 for a custom one), then its name.
-pub fn leave_channel_wotlk(channel_id: u32, name: &str) -> Vec<u8> {
+/// `CMSG_LEAVE_CHANNEL` in 8606 and 12340: `u32` the channel's id (0 for a custom one), then its name.
+pub fn leave_channel_with_id(channel_id: u32, name: &str) -> Vec<u8> {
     let mut body = channel_id.to_le_bytes().to_vec();
     body.extend(cstrings_body(&[name]));
     body

@@ -14,6 +14,13 @@ cargo test --locked -p benilla-app --lib endpoint_tests
 python3 -B scripts/gen-message-catalog.py --check
 ```
 
+在 macOS 上检查启动器签名、构建指纹和数据目录设置。移除或留空 `BENILLA_TBC_LOCAL_DATA` 后，普通启动应提示配置路径并退出。
+
+```sh
+cargo build --locked -p benilla --bin benilla
+python3 -B scripts/test_integrity_macos.py "${CARGO_TARGET_DIR:-target}/debug/benilla"
+```
+
 ## 简体中文数据测试
 
 使用仅安装 `zhCN` 的 8606 数据目录。以下命令会清除子 shell 中的旧测试路径覆盖，确认档案可读取后，再运行资源测试和默认跳过的本机数据用例。无需连接服务器。

@@ -217,13 +217,11 @@ mod ui_tradeskill;
 mod ui_trainer;
 mod ui_transfer;
 mod ui_unit;
-mod ui_warden;
 mod ui_world_map;
 mod unit_auras;
 mod vehicle;
 mod video;
 mod vplates;
-mod warden;
 mod wdb;
 mod weapon_trail;
 mod world_backdrop;
@@ -244,11 +242,46 @@ pub use benilla_protocol::{messages::ObjectType, ObjectFields};
 pub use net::Objects;
 pub use target::Interact;
 
+pub use benilla_protocol::world::{
+    TbcImageCheck, TbcIntegrityFailed, TbcVerifiedImage, TbcWardenProvider, TbcWardenRefused,
+    TbcWardenSession,
+};
+
+static TBC_IMAGE_CHECK: std::sync::OnceLock<Option<TbcImageCheck>> = std::sync::OnceLock::new();
+
+/// Register the local image verifier before the first world connection.
+pub fn install_tbc_image_check(check: TbcImageCheck) -> anyhow::Result<()> {
+    TBC_IMAGE_CHECK
+        .set(Some(check))
+        .map_err(|_| anyhow::anyhow!("8606 image verifier selection is already locked"))
+}
+
+static TBC_WARDEN: std::sync::OnceLock<Option<Box<dyn TbcWardenProvider>>> =
+    std::sync::OnceLock::new();
+
+/// Register an authorized, statically linked 8606 provider before calling [`run`].
+/// Once a world connection starts, the provider cannot be added or replaced.
+/// Each subsequent connection obtains a fresh session from the same provider.
+pub fn install_tbc_warden(provider: Box<dyn TbcWardenProvider>) -> anyhow::Result<()> {
+    TBC_WARDEN
+        .set(Some(provider))
+        .map_err(|_| anyhow::anyhow!("8606 Warden provider selection is already locked"))
+}
+
 /// Builds and runs the client app. `build` is the launcher's compile-time git stamp, passed in as
 /// data so the sha lives in the shim's fingerprint and a commit does not recompile this crate.
 pub fn run(build: BuildId) -> AppExit {
-    if let Some(data_dir) = std::env::var_os("BENILLA_TBC_LOCAL_DATA") {
-        let data_dir = std::path::Path::new(&data_dir);
+    // The drop-in build always validates its own adjacent Data as 8606.
+    let data_dir = if build.standalone {
+        std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(|root| root.join("Data")))
+    } else {
+        std::env::var_os("BENILLA_TBC_LOCAL_DATA")
+            .filter(|path| !path.is_empty())
+            .map(std::path::PathBuf::from)
+    };
+    if let Some(data_dir) = data_dir.as_deref() {
         let locale = std::env::var("BENILLA_TBC_LOCALE")
             .ok()
             .or_else(|| cvars::boot_cvar("locale"))
@@ -309,7 +342,11 @@ pub fn run(build: BuildId) -> AppExit {
                 }),
             ),
             Err(err) => {
-                eprintln!("8606 local login: {err:#}");
+                if let Some(reason) = net::io::warden_message(&err, locale) {
+                    eprintln!("8606 local login: {reason}");
+                } else {
+                    eprintln!("8606 local login: {err:#}");
+                }
                 AppExit::error()
             }
         };
@@ -317,7 +354,7 @@ pub fn run(build: BuildId) -> AppExit {
     launch(build, None, None)
 }
 
-/// Connect to the local development realm, which is configured without a reference-binary check.
+/// Connect to the configured 8606 realm with the same provider as the login screen.
 fn tbc_local_connection(
     login: net::io::LocalTbcLogin,
     locale: &str,
@@ -327,6 +364,7 @@ fn tbc_local_connection(
     let user = std::env::var("BENILLA_TBC_USER").context("missing local test account")?;
     let pass = std::env::var("BENILLA_TBC_PASS").context("missing local test password")?;
     let name = std::env::var("BENILLA_TBC_CHARACTER").context("missing local test character")?;
+    let existing_only = std::env::var_os("BENILLA_TBC_EXISTING_ONLY").is_some();
     let logon = benilla_protocol::logon_tbc(
         &login.auth.to_string(),
         &user,
@@ -338,9 +376,38 @@ fn tbc_local_connection(
         .realms
         .first()
         .context("local test realm list is empty")?;
-    let mut session = login.world(realm, &user, &logon.session_key)?;
-    let mut roster = session.characters()?;
+    if existing_only {
+        eprintln!("8606: account authenticated, realm list received");
+    }
+    let mut session = login
+        .world(
+            realm,
+            &user,
+            &logon.session_key,
+            &mut |event| {
+                use benilla_protocol::WorldConnectEvent;
+                match event {
+                    WorldConnectEvent::Connected if existing_only => {
+                        eprintln!("8606: connected to world server")
+                    }
+                    WorldConnectEvent::Queued(Some(position)) => {
+                        eprintln!("8606: login queue position {position}")
+                    }
+                    _ => {}
+                }
+            },
+            &|| false,
+        )
+        .context("8606 world authentication")?;
+    if existing_only {
+        eprintln!("8606: world authenticated, requesting character list");
+    }
+    let mut roster = session.characters().context("8606 character list")?;
     if !roster.iter().any(|c| c.name.eq_ignore_ascii_case(&name)) {
+        ensure!(
+            !existing_only,
+            "character not found, automatic creation disabled"
+        );
         let reply = session.create_character(&messages::CharCreateReq {
             name: name.clone(),
             race: 1,
@@ -362,6 +429,9 @@ fn tbc_local_connection(
         .into_iter()
         .find(|c| c.name.eq_ignore_ascii_case(&name))
         .context("test character missing from roster")?;
+    if existing_only {
+        eprintln!("8606: existing character selected");
+    }
     local_state::set_account(&user);
     Ok((TbcSceneConnection { session, character }, realm.clone()))
 }
@@ -444,9 +514,9 @@ fn launch(build: BuildId, extend: Option<Extension<'_>>, tbc: Option<TbcStartup<
         return AppExit::Success;
     }
 
-    // A normal launch must never silently fall back to the shared engine's older data layout.
-    // Extensions, standalone tools and unattended probes own their installation lookup.
-    if tbc.is_none() && extend.is_none() && !build.standalone && !run_mode::unattended() {
+    // Only run_with extensions own their installation lookup. Unattended
+    // launches need 8606 assets too, except for the reports above.
+    if tbc.is_none() && extend.is_none() {
         eprintln!("Benilla TBC: set BENILLA_TBC_LOCAL_DATA to your 2.4.3 (8606) Data directory.");
         return AppExit::error();
     }

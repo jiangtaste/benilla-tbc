@@ -10,7 +10,7 @@ use benilla_protocol::messages::opcode;
 /// The build every header carries and every load demands (`0x66a124`, `0x67bb50`).
 const BUILD: u32 = 12340;
 
-/// One persisted cache: the nine cache instances built with persistence on (the enabled byte at
+/// One persisted cache: the query cache instances built with persistence on (the enabled byte at
 /// `+0x45`, static constructors `0x9cb680`..`0x9cb920`). Name, guild, pet name, petition, arena
 /// team and dance caches are built with it off and never touch disk.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -22,9 +22,9 @@ pub(crate) struct Kind {
     pub(crate) record_size: u32,
     /// The record type's cache version.
     pub(crate) version: u32,
-    /// Bytes of the key: u32 entries, the u64 item guid of item text, the 16-byte Warden id.
+    /// Bytes of the key: u32 entries, or the u64 item guid of item text.
     pub(crate) key_len: usize,
-    /// The response whose answers land here; 0 for the Warden modules, which have no query.
+    /// The response whose answers land here.
     pub(crate) response: u16,
 }
 
@@ -96,18 +96,9 @@ pub(crate) const ITEM_TEXT: Kind = Kind {
     key_len: 8,
     response: opcode::SMSG_ITEM_TEXT_QUERY_RESPONSE,
 };
-pub(crate) const WARDEN: Kind = Kind {
-    signature: fourcc(b"WRDN"),
-    file: "wowcache.wdb",
-    record_size: 0x08,
-    version: 1,
-    key_len: 16,
-    response: 0,
-};
-
 /// Every persisted cache, in the reference's construction order.
-pub(crate) const KINDS: [Kind; 9] = [
-    CREATURE, GAMEOBJECT, ITEM_NAME, ITEM, NPC_TEXT, QUEST, PAGE_TEXT, ITEM_TEXT, WARDEN,
+pub(crate) const KINDS: [Kind; 8] = [
+    CREATURE, GAMEOBJECT, ITEM_NAME, ITEM, NPC_TEXT, QUEST, PAGE_TEXT, ITEM_TEXT,
 ];
 
 /// The header's locale: the mounted four-letter code packed big-endian (`0x406381`), so `enUS`
@@ -440,13 +431,6 @@ mod tests {
         assert_eq!(
             WdbFile::parse(&ITEM_TEXT, locale_code(EN_US), &bytes).unwrap(),
             f
-        );
-        let mut w = WdbFile::default();
-        w.insert(vec![7; 16], vec![1, 0, 0, 0, 9]);
-        let bytes = w.encode(&WARDEN, locale_code(EN_US));
-        assert_eq!(
-            WdbFile::parse(&WARDEN, locale_code(EN_US), &bytes).unwrap(),
-            w
         );
     }
 

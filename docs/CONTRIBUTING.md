@@ -13,6 +13,17 @@
 | 数据与界面 | [模型读取](../crates/benilla-m2/src/tbc.rs) · [界面脚本](../crates/benilla-ui/src/script) |
 | 世界会话 | [8606 消息](../crates/benilla-protocol/src/tbc.rs) · [进入世界](../crates/benilla-protocol/src/world/tbc_entry.rs) |
 
+## Warden
+
+在启动器中静态链接实现 [TbcWardenProvider](../crates/benilla-protocol/src/world/tbc_warden.rs) 的 8606 授权组件，调用 `benilla_app::run` 前用 `benilla_app::install_tbc_warden` 注册一次。验证由组件执行，日志中不得记录凭据、会话密钥或报文内容。
+
+- 世界服首包有效后创建 `TbcWardenSession`。认证、排队、选角和游戏共用该会话。重连会重新创建会话。
+- macOS 启动器通过 `install_tbc_image_check` 注册复检。首次请求触发复检，成功后由 `on_verified_image` 将签名指纹和是否固定构建的信息交给本地组件。该回调不能发送数据或授予登录权限。
+- `receive` 返回当前可发送的有序报文。异步任务可用 `next_wakeup` 指定唤醒时间，`on_timer` 返回后需取消定时或设定下一次时间。两个回调均在读取线程执行，不能阻塞。
+- 验证失败时返回 `TbcWardenRefused`。空批次仅代表暂无输出。会话销毁时应取消尚未完成的任务。
+
+用 `cargo test --locked -p benilla-protocol --lib tbc_warden` 在回环地址上测试模拟报文的传输。真实校验需要兼容组件及启用 Warden 的服务器。
+
 ## 提交前检查
 
 从仓库根目录执行。以下检查无需游戏数据或服务器。
@@ -23,6 +34,8 @@ cargo check --locked -p benilla --bin benilla
 python3 -B scripts/gen-message-catalog.py --check
 python3 -B scripts/test_qa_macos.py
 ```
+
+修改启动器后，按[测试清单](METHOD.md)检查 macOS 签名、构建指纹和启动路径。资源改动测试只操作临时副本。
 
 修改资源、协议或界面后，请按[测试清单](METHOD.md)复测受影响的路径。报告问题时附上提交号、macOS 版本、芯片型号、语言、复现步骤和实际结果。请从日志中移除账号、角色名及本机路径。
 

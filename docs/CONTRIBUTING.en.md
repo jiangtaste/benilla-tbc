@@ -13,6 +13,17 @@ The target is 2.4.3 (build 8606). Follow the [quick start](../README.en.md), the
 | Assets and interface | [Model reader](../crates/benilla-m2/src/tbc.rs) · [UI scripts](../crates/benilla-ui/src/script) |
 | World sessions | [8606 messages](../crates/benilla-protocol/src/tbc.rs) · [World entry](../crates/benilla-protocol/src/world/tbc_entry.rs) |
 
+## Warden
+
+Link an authorized 8606 implementation of [TbcWardenProvider](../crates/benilla-protocol/src/world/tbc_warden.rs) into the launcher and register it once with `benilla_app::install_tbc_warden` before calling `benilla_app::run`. The provider performs verification. Keep credentials, session keys and packet contents out of logs.
+
+- A valid world greeting opens a fresh `TbcWardenSession`. Admission, queuing, character selection and gameplay share that session until disconnect.
+- The macOS launcher registers a local recheck with `install_tbc_image_check`. Before the first receive, `on_verified_image` delivers the measured code identity and pin status to the local provider. This callback cannot send a packet or grant admission.
+- Return ready messages in order from `receive`. For deferred work, schedule a monotonic deadline with `next_wakeup`. Disarm or advance it in `on_timer`. Both callbacks run on the reader thread and must return promptly.
+- Return `TbcWardenRefused` on failure. An empty batch means no output is ready. Cancel outstanding work when the session is dropped.
+
+Run `cargo test --locked -p benilla-protocol --lib tbc_warden` to exercise the transport with synthetic packets on loopback. Real verification requires a compatible component and a realm that requests it.
+
 ## Before submitting
 
 Run these checks from the repository root. They need no game data or server.
@@ -23,6 +34,8 @@ cargo check --locked -p benilla --bin benilla
 python3 -B scripts/gen-message-catalog.py --check
 python3 -B scripts/test_qa_macos.py
 ```
+
+After launcher changes, follow the [test checklist](METHOD.en.md) to verify the macOS signatures, build fingerprint and startup paths. The resource integrity test modifies only a temporary copy.
 
 For asset, protocol or interface changes, follow the relevant steps in the [test checklist](METHOD.en.md). Include the commit, macOS version, chip, locale, reproduction steps and observed result in a bug report. Remove account names, character names and local paths from logs.
 

@@ -496,7 +496,6 @@ pub(crate) fn world(listener: TcpListener, keys: Receiver<Key>) -> World {
             };
             let sessions = Arc::clone(&sessions);
             sessions.fetch_add(1, Ordering::SeqCst);
-            let mut warden = benilla_protocol::warden::WardenServerStreams::new(&key);
             thread::spawn(move || {
                 while let Some(packet) = recv_packet(&mut s, Some(&mut crypto)) {
                     let op = u16::from_le_bytes([packet[2], packet[3]]);
@@ -515,12 +514,12 @@ pub(crate) fn world(listener: TcpListener, keys: Receiver<Key>) -> World {
                                 break;
                             }
                             if warden_flag.load(Ordering::SeqCst) {
-                                // MODULE_USE naming a module benilla has no keys for.
-                                let mut module_use = vec![0u8];
-                                module_use.extend_from_slice(&[0xee; 32]);
-                                module_use.extend_from_slice(&100u32.to_le_bytes());
-                                let body = warden.seal(&module_use);
-                                send(&mut s, Some(&mut crypto), opcode::SMSG_WARDEN_DATA, &body);
+                                send(
+                                    &mut s,
+                                    Some(&mut crypto),
+                                    opcode::SMSG_WARDEN_DATA,
+                                    b"legacy-unsupported",
+                                );
                                 continue;
                             }
                             send(&mut s, Some(&mut crypto), opcode::SMSG_CHAR_ENUM, &body);

@@ -32,7 +32,7 @@ use crossbeam_channel::{Receiver, Sender};
 use super::{CharRequest, ClientCommand, ParkRequest, ParkSender, RealmRequest};
 
 mod tbc;
-pub(crate) use tbc::LocalTbcLogin;
+pub(crate) use tbc::{warden_message, LocalTbcLogin};
 
 /// The inbound census: every packet off the world socket, and the unix ms of the latest, which
 /// tell a silent server from a dead socket for the runaway watch ([`crate::net::motion`]).
@@ -350,10 +350,7 @@ pub(super) fn spawn_net(
             .name("wow-net-8606".into())
             .spawn(move || {
                 if let Err(err) = stream_tbc_scene(connection, &events_tx, cmd_rx, &clock) {
-                    let _ = events_tx.send(SessionEvent::Disconnected {
-                        reason: format!("8606 world scene: {err:#}"),
-                        end: SessionEnd::Lost,
-                    });
+                    tbc::disconnected(&events_tx, &err, "world scene");
                 }
             })
             .expect("spawn 8606 world scene connection");
@@ -378,8 +375,6 @@ pub(super) fn spawn_net(
             })
             .expect("spawn 8606 login");
     } else if connect {
-        // Warden's checks read the install through the app's host from the first connect on.
-        crate::warden::install_host();
         // The writer thread outlives connections; the read thread hands it each world entry's
         // WorldWriter and takes it back after a logout.
         let (writer_tx, writer_rx) = crossbeam_channel::unbounded::<WriterSwap>();
@@ -509,7 +504,7 @@ fn stream_tbc_scene(
             self_guid: character.guid,
             name: character.name,
             billing_time_rested: 0,
-            expansion: 1,
+            expansion: session.expansion(),
             tutorial_flags,
             addon_info: None,
         },
@@ -525,9 +520,9 @@ fn stream_tbc_scene(
             if benilla_assets::trace::enabled_for("tbc-gameplay") {
                 trace_tbc_gameplay(&event, character.guid);
             }
-            if events.send(event).is_err() {
-                return Ok(());
-            }
+            events
+                .send(event)
+                .map_err(|_| anyhow!("8606 client closed"))?;
         }
         loop {
             let batch = session.poll_scene()?;
@@ -557,7 +552,10 @@ fn stream_tbc_scene(
                     trace_tbc_gameplay(&event, character.guid);
                 }
                 let logged_out = matches!(event, SessionEvent::LoggedOut);
-                if events.send(event).is_err() || logged_out {
+                events
+                    .send(event)
+                    .map_err(|_| anyhow!("8606 client closed"))?;
+                if logged_out {
                     return Ok(());
                 }
             }
@@ -566,6 +564,9 @@ fn stream_tbc_scene(
     drop(stop_tx);
     let write_result = writing.join();
     ping_clock.lock_recover().clear();
+    if read_result.as_ref().is_err_and(tbc::warden_failure) {
+        return read_result;
+    }
     write_result.map_err(|_| anyhow!("8606 world writer stopped unexpectedly"))??;
     read_result
 }
@@ -961,11 +962,11 @@ fn send_tbc_command(
             voice,
         } => writer.send(
             op::CMSG_JOIN_CHANNEL,
-            &messages::join_channel_wotlk(channel_id, auto_joined, voice, &name, &password),
+            &messages::join_channel_with_id(channel_id, auto_joined, voice, &name, &password),
         ),
         ClientCommand::LeaveChannel { name, channel_id } => writer.send(
             op::CMSG_LEAVE_CHANNEL,
-            &messages::leave_channel_wotlk(channel_id, &name),
+            &messages::leave_channel_with_id(channel_id, &name),
         ),
         ClientCommand::ChannelList { name } => {
             writer.send(op::CMSG_CHANNEL_LIST, &messages::channel_list(&name))
@@ -2947,7 +2948,6 @@ pub(super) fn writer_loop(
                     ClientCommand::TimeSyncResp { counter, client_ms } => {
                         w.time_sync_resp(counter, client_ms)
                     }
-                    ClientCommand::WardenReplies => w.warden_replies(),
                     ClientCommand::ForceSpeedAck {
                         kind,
                         guid,

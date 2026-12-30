@@ -6,8 +6,6 @@ pub mod events;
 pub mod guid;
 pub mod messages;
 pub mod tbc;
-/// Warden's exchange, fed where the session reads ([`world`]).
-pub use benilla_warden as warden;
 pub mod wire;
 pub mod world;
 pub use auth::{AuthReject, LogonReply};
@@ -23,7 +21,18 @@ pub use messages::{
     CHARACTER_FLAG_GHOST, CHARACTER_FLAG_HIDE_CLOAK, CHARACTER_FLAG_HIDE_HELM,
     CHARACTER_FLAG_RENAME,
 };
-pub use warden::WardenRefused;
+/// Legacy connections have no verifier in the 8606 client. Reject a
+/// request rather than running another build's code or accepting a session.
+#[derive(Debug)]
+pub struct WardenRefused;
+
+impl std::fmt::Display for WardenRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("unsupported Warden request on a legacy world connection")
+    }
+}
+
+impl std::error::Error for WardenRefused {}
 pub use world::{
     client_uptime_ms, observe_receives, observe_sends, ReceiveObserver, SendObserver, Unparsed,
     WorldAuthReject, WorldConnectEvent, WorldReader, WorldSession, WorldWriter, WORLD_PORT,

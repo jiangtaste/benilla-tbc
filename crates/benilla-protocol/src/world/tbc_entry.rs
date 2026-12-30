@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::net::{Shutdown, TcpStream, ToSocketAddrs};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -15,8 +16,17 @@ use crate::{tbc, Character};
 const SMSG_GM_MESSAGECHAT_TBC: u16 = 0x03B2;
 
 use super::cipher::{Crypto, Decrypter, Encrypter};
-use super::{recv_raw, send_packet, WorldAuthReject};
+use super::{
+    recv_raw, send_packet, TbcImageCheck, TbcWardenProvider, TbcWardenRefused, TbcWardenRequired,
+    TbcWardenSession, WorldAuthReject, WorldConnectEvent,
+};
 
+mod transport;
+use transport::{send_8606, WardenLink};
+
+// Only a real queue update starts another wait. Unrelated traffic cannot
+// extend the authentication deadline.
+const QUEUE_TIMEOUT: Duration = Duration::from_secs(300);
 const TIMEOUT: Duration = Duration::from_secs(10);
 // World admission and map initialization can queue behind other logins.
 // Keep a single deadline per phase, even if unrelated packets arrive.
@@ -33,7 +43,10 @@ fn reply_timeout(op: u16) -> Duration {
 pub struct TbcWorldEntry {
     stream: TcpStream,
     decrypter: Decrypter,
-    encrypter: Option<Encrypter>,
+    outbound: Arc<Mutex<Encrypter>>,
+    writer_taken: bool,
+    warden: WardenLink,
+    expansion: u8,
     scene: tbc::SceneUpdates,
     character_guid: u64,
     map_id: u32,
@@ -62,6 +75,65 @@ impl TbcWorldEntry {
         session_key: &[u8; SESSION_KEY_LENGTH],
         addons: &[SecureAddon<'_>],
     ) -> Result<Self> {
+        Self::authenticate_with_warden(address, account, session_key, addons, None)
+    }
+
+    /// Use one trusted provider for this realm connection, from the first
+    /// world response through roster refreshes, loading and in-world packets.
+    pub fn authenticate_with_warden(
+        address: impl ToSocketAddrs,
+        account: &str,
+        session_key: &[u8; SESSION_KEY_LENGTH],
+        addons: &[SecureAddon<'_>],
+        provider: Option<&dyn TbcWardenProvider>,
+    ) -> Result<Self> {
+        Self::connect_queued(
+            address,
+            account,
+            session_key,
+            addons,
+            provider,
+            &mut |_| {},
+            &|| false,
+        )
+    }
+
+    /// Observe admission and cancel without waiting for another queue update.
+    /// Cancellation is checked during reads, including fragmented responses.
+    pub fn connect_queued(
+        address: impl ToSocketAddrs,
+        account: &str,
+        session_key: &[u8; SESSION_KEY_LENGTH],
+        addons: &[SecureAddon<'_>],
+        provider: Option<&dyn TbcWardenProvider>,
+        on_event: &mut dyn FnMut(WorldConnectEvent),
+        canceled: &dyn Fn() -> bool,
+    ) -> Result<Self> {
+        Self::connect_checked(
+            address,
+            account,
+            session_key,
+            addons,
+            provider,
+            None,
+            on_event,
+            canceled,
+        )
+    }
+
+    /// Set a per-connection image check. It runs only on the first Warden
+    /// packet, including during admission, before the provider handles it.
+    pub fn connect_checked(
+        address: impl ToSocketAddrs,
+        account: &str,
+        session_key: &[u8; SESSION_KEY_LENGTH],
+        addons: &[SecureAddon<'_>],
+        provider: Option<&dyn TbcWardenProvider>,
+        image_check: Option<TbcImageCheck>,
+        on_event: &mut dyn FnMut(WorldConnectEvent),
+        canceled: &dyn Fn() -> bool,
+    ) -> Result<Self> {
+        anyhow::ensure!(!canceled(), "8606 world login canceled");
         let account =
             NormalizedString::new(account).map_err(|e| anyhow!("invalid account: {e}"))?;
         let mut stream =
@@ -69,6 +141,8 @@ impl TbcWorldEntry {
         stream.set_nodelay(true)?;
         stream.set_read_timeout(Some(TIMEOUT))?;
         stream.set_write_timeout(Some(TIMEOUT))?;
+        on_event(WorldConnectEvent::Connected);
+        anyhow::ensure!(!canceled(), "8606 world login canceled");
         let (op, challenge) = recv_raw(&mut stream, None)?;
         if op != opcode::SMSG_AUTH_CHALLENGE {
             bail!("expected 8606 world challenge, received {op:#06x}");
@@ -81,6 +155,10 @@ impl TbcWorldEntry {
         if auth.len() > usize::from(u16::MAX) - 4 {
             bail!("8606 world authentication packet is too large");
         }
+        anyhow::ensure!(!canceled(), "8606 world login canceled");
+        // Only open a provider for a live realm with a valid greeting, before
+        // sending the login and before any queued or admitted world messages.
+        let warden = WardenLink::open(provider, session_key, image_check)?;
         send_packet(&mut stream, None, opcode::CMSG_AUTH_SESSION, &auth)?;
         let Crypto {
             encrypter,
@@ -89,7 +167,10 @@ impl TbcWorldEntry {
         let mut entry = Self {
             stream,
             decrypter,
-            encrypter: Some(encrypter),
+            outbound: Arc::new(Mutex::new(encrypter)),
+            writer_taken: false,
+            warden,
+            expansion: 1,
             scene: tbc::SceneUpdates::default(),
             character_guid: 0,
             map_id: 0,
@@ -97,12 +178,49 @@ impl TbcWorldEntry {
             channels: HashMap::new(),
             tutorial_flags: None,
         };
-        let body = entry.receive_until(opcode::SMSG_AUTH_RESPONSE)?;
-        match body.first().copied() {
-            Some(messages::AUTH_OK) => Ok(entry),
-            Some(code) => Err(WorldAuthReject { code }.into()),
-            None => bail!("empty 8606 world authentication response"),
+        let mut timeout = reply_timeout(opcode::SMSG_AUTH_RESPONSE);
+        loop {
+            let (_, body) = entry
+                .receive_matching(
+                    timeout,
+                    |op| op == opcode::SMSG_AUTH_RESPONSE,
+                    Some(canceled),
+                )
+                .context("waiting for 8606 world admission")?;
+            anyhow::ensure!(!canceled(), "8606 world login canceled");
+            match body.first().copied() {
+                Some(messages::AUTH_OK) => {
+                    if let Some(&expansion) = body.get(10) {
+                        entry.expansion = expansion;
+                    }
+                    entry.stream.set_read_timeout(Some(TIMEOUT))?;
+                    return Ok(entry);
+                }
+                Some(messages::AUTH_WAIT_QUEUE) => {
+                    // CMaNGOS SendAuthQueued includes billing and expansion.
+                    // SendAuthWaitQue sends only status and position thereafter.
+                    let position = match body.len() {
+                        15 => {
+                            entry.expansion = body[10];
+                            &body[11..]
+                        }
+                        5 => &body[1..],
+                        _ => bail!("malformed 8606 world queue update"),
+                    };
+                    let position =
+                        u32::from_le_bytes(position.try_into().expect("four-byte position"));
+                    on_event(WorldConnectEvent::Queued(Some(position)));
+                    timeout = QUEUE_TIMEOUT;
+                }
+                Some(code) => return Err(WorldAuthReject { code }.into()),
+                None => bail!("empty 8606 world authentication response"),
+            }
         }
+    }
+
+    /// Account expansion from the full admission or initial queue message.
+    pub fn expansion(&self) -> u8 {
+        self.expansion
     }
 
     pub fn characters(&mut self) -> Result<Vec<Character>> {
@@ -110,6 +228,38 @@ impl TbcWorldEntry {
         Ok(tbc::character_list(
             &self.receive_until(opcode::SMSG_CHAR_ENUM)?,
         )?)
+    }
+
+    /// Service one unsolicited packet while no character request is outstanding.
+    /// Peek first so a short idle timeout can never consume part of a header.
+    pub fn poll_roster(&mut self) -> Result<()> {
+        anyhow::ensure!(!self.writer_taken, "8606 connection has a split writer");
+        self.service_warden()?;
+        self.stream
+            .set_read_timeout(Some(Duration::from_millis(5)))?;
+        match self.stream.peek(&mut [0]) {
+            Ok(0) => bail!("8606 connection closed at character selection"),
+            Ok(_) => {}
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) =>
+            {
+                return self.service_warden()
+            }
+            Err(err) => return Err(err.into()),
+        }
+        let (op, body) = self.read_frame(Some(Instant::now() + TIMEOUT), None)?;
+        match op {
+            opcode::SMSG_WARDEN_DATA => self.handle_warden(&body)?,
+            opcode::SMSG_TUTORIAL_FLAGS => self.tutorial_flags = Some(body),
+            opcode::SMSG_CHARACTER_LOGIN_FAILED => {
+                bail!("8606 character login refused: {:?}", body.first())
+            }
+            _ => {}
+        }
+        Ok(())
     }
 
     pub fn create_character(&mut self, request: &messages::CharCreateReq) -> Result<u8> {
@@ -133,14 +283,16 @@ impl TbcWorldEntry {
         self.tutorial_flags.take()
     }
 
-    /// Move the outbound cipher to the game's writer thread, after entering the world.
+    /// Move gameplay sends to one writer. Warden replies still originate on
+    /// the reader, so both paths serialize each header and write together.
     pub fn take_writer(&mut self) -> Result<TbcWorldWriter> {
+        anyhow::ensure!(!self.writer_taken, "8606 connection already has a writer");
         let stream = self.stream.try_clone()?;
-        let encrypter = self
-            .encrypter
-            .take()
-            .context("8606 connection already has a writer")?;
-        Ok(TbcWorldWriter { stream, encrypter })
+        self.writer_taken = true;
+        Ok(TbcWorldWriter {
+            stream,
+            outbound: self.outbound.clone(),
+        })
     }
 
     /// Request a character's spawn and return the map and coordinates the server confirms.
@@ -157,21 +309,28 @@ impl TbcWorldEntry {
 
     /// Read the next object batch after entering the world.
     pub fn next_object_update(&mut self) -> Result<tbc::ObjectUpdateBatch> {
-        let (opcode, body) = self.receive_matching(TIMEOUT, |op| {
-            matches!(
-                op,
-                opcode::SMSG_UPDATE_OBJECT
-                    | opcode::SMSG_COMPRESSED_UPDATE_OBJECT
-                    | opcode::SMSG_DESTROY_OBJECT
-            )
-        })?;
+        let (opcode, body) = self.receive_matching(
+            TIMEOUT,
+            |op| {
+                matches!(
+                    op,
+                    opcode::SMSG_UPDATE_OBJECT
+                        | opcode::SMSG_COMPRESSED_UPDATE_OBJECT
+                        | opcode::SMSG_DESTROY_OBJECT
+                )
+            },
+            None,
+        )?;
         Ok(tbc::object_updates(opcode, &body)?)
     }
 
     /// Poll a single world packet for scene events. In-world reads have no handshake deadline.
     pub fn poll_scene(&mut self) -> Result<Vec<crate::SessionEvent>> {
-        self.stream.set_read_timeout(None)?;
-        let (op, body) = recv_raw(&mut self.stream, Some(&mut self.decrypter))?;
+        let (op, body) = self.read_frame(None, None)?;
+        if op == opcode::SMSG_WARDEN_DATA {
+            self.handle_warden(&body)?;
+            return Ok(Vec::new());
+        }
         let len = body.len();
         self.decode_scene_packet(op, body).with_context(|| {
             let name = tbc::opcode_name(op).unwrap_or("unknown");
@@ -527,7 +686,6 @@ impl TbcWorldEntry {
             opcode::MSG_MOVE_TELEPORT_ACK => {
                 Ok(vec![messages::update_object::tbc::teleport(&body)?])
             }
-            opcode::SMSG_WARDEN_DATA => Err(self.warden_required()),
             opcode::SMSG_NEW_WORLD => {
                 self.channels.clear();
                 self.scene = tbc::SceneUpdates::default();
@@ -798,22 +956,14 @@ impl TbcWorldEntry {
     }
 
     fn send(&mut self, opcode: u16, body: &[u8]) -> Result<()> {
-        send_packet(
-            &mut self.stream,
-            Some(
-                self.encrypter
-                    .as_mut()
-                    .context("8606 connection has a split writer")?,
-            ),
-            opcode,
-            body,
-        )
+        anyhow::ensure!(!self.writer_taken, "8606 connection has a split writer");
+        send_8606(&mut self.stream, &self.outbound, opcode, body)
     }
 
     fn receive_until(&mut self, expected: u16) -> Result<Vec<u8>> {
         let timeout = reply_timeout(expected);
         let started = Instant::now();
-        self.receive_matching(timeout, |op| op == expected)
+        self.receive_matching(timeout, |op| op == expected, None)
             .map(|(_, body)| body)
             .with_context(|| {
                 format!(
@@ -827,38 +977,28 @@ impl TbcWorldEntry {
         &mut self,
         timeout: Duration,
         accepts: impl Fn(u16) -> bool,
+        canceled: Option<&dyn Fn() -> bool>,
     ) -> Result<(u16, Vec<u8>)> {
         let deadline = Instant::now() + timeout;
         loop {
-            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
-                bail!("timed out waiting for a matching 8606 world packet");
-            };
-            self.stream.set_read_timeout(Some(remaining))?;
-            let (opcode, body) = recv_raw(&mut self.stream, Some(&mut self.decrypter))?;
+            let (opcode, body) = self.read_frame(Some(deadline), canceled)?;
             match opcode {
                 opcode::SMSG_CHARACTER_LOGIN_FAILED => {
                     bail!("8606 character login refused: {:?}", body.first())
                 }
-                opcode::SMSG_WARDEN_DATA => {
-                    return Err(self.warden_required());
-                }
+                opcode::SMSG_WARDEN_DATA => self.handle_warden(&body)?,
                 op if accepts(op) => return Ok((op, body)),
                 opcode::SMSG_TUTORIAL_FLAGS => self.tutorial_flags = Some(body),
                 _ => {}
             }
         }
     }
-
-    fn warden_required(&self) -> anyhow::Error {
-        let _ = self.stream.shutdown(Shutdown::Both);
-        TbcWardenRequired.into()
-    }
 }
 
 /// The sending half of an authenticated 8606 session.
 pub struct TbcWorldWriter {
     stream: TcpStream,
-    encrypter: Encrypter,
+    outbound: Arc<Mutex<Encrypter>>,
 }
 
 impl TbcWorldWriter {
@@ -887,7 +1027,7 @@ impl TbcWorldWriter {
     }
 
     pub fn send(&mut self, op: u16, body: &[u8]) -> Result<()> {
-        send_packet(&mut self.stream, Some(&mut self.encrypter), op, body)
+        send_8606(&mut self.stream, &self.outbound, op, body)
     }
 }
 
@@ -897,20 +1037,10 @@ impl Drop for TbcWorldWriter {
     }
 }
 
-/// The realm requested an anti-cheat provider this client does not have for 8606.
-#[derive(Debug)]
-pub struct TbcWardenRequired;
-
-impl std::fmt::Display for TbcWardenRequired {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("the realm requires a Warden provider for this 8606 client")
-    }
-}
-
-impl std::error::Error for TbcWardenRequired {}
-
 #[cfg(test)]
 mod tests {
+    mod warden_transport;
+
     use std::io::{Read, Write};
     use std::net::TcpListener;
 

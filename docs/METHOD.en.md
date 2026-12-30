@@ -14,6 +14,13 @@ cargo test --locked -p benilla-app --lib endpoint_tests
 python3 -B scripts/gen-message-catalog.py --check
 ```
 
+On macOS, check the launcher signature, build fingerprint and data path. With `BENILLA_TBC_LOCAL_DATA` unset or empty, a normal launch should explain how to configure the path and exit.
+
+```sh
+cargo build --locked -p benilla --bin benilla
+python3 -B scripts/test_integrity_macos.py "${CARGO_TARGET_DIR:-target}/debug/benilla"
+```
+
 ## Simplified Chinese data tests
 
 Use a build 8606 installation with only the `zhCN` locale. This subshell clears the older test path override, checks that the archives open and runs the asset suite and opt-in data tests. No server is needed.

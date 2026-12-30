@@ -99,6 +99,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn tbc_channel_packets_keep_id_flags_and_terminated_strings() {
+        assert_eq!(
+            messages::join_channel_with_id(1, true, false, "General", ""),
+            b"\x01\0\0\0\x01\0General\0\0"
+        );
+        assert_eq!(
+            messages::join_channel_with_id(0, false, true, "Guild", "key"),
+            b"\0\0\0\0\0\x01Guild\0key\0"
+        );
+        assert_eq!(
+            messages::leave_channel_with_id(1, "General"),
+            b"\x01\0\0\0General\0"
+        );
+    }
+
+    #[test]
     fn tbc_login_time_speed_reads_the_eight_byte_clock() {
         let packed = (26u32 << 24) | (11 << 20) | (11 << 14) | (16 << 6) | 47;
         let mut bytes = packed.to_le_bytes().to_vec();

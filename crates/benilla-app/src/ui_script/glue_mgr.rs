@@ -581,6 +581,8 @@ pub(crate) struct GlueMgr {
     /// the stock screen as a player would: its row selected, then the screen's Enter World.
     scripted_pick: Option<String>,
     disconnect_after_login: u8,
+    /// A terminal 8606 failure survives the switch from the game or roster to login.
+    terminal_after_login: Option<String>,
     /// [`Self::scripted_pick`] waits for the stock roster to have loaded.
     roster_loaded: bool,
     /// A roster loaded since the AddOn registry was last built: the AddOns screen's characters.
@@ -681,6 +683,8 @@ impl GlueMgr {
     /// Login's own state edge: the cells cleared, the latch down, state 1, and the `CANCEL` dialog
     /// with no text.
     fn begin_logon(&mut self) {
+        self.terminal_after_login = None;
+        self.disconnect_after_login = 0;
         self.cells = LoginCells::default();
         self.auth_final = false;
         self.state = ScreenState::Logon;
@@ -1215,6 +1219,45 @@ impl GlueMgr {
         }
     }
 
+    /// The 8606 worker has gone back to waiting for credentials. A realm refresh
+    /// would have no session to answer it, and rebuilding the picker closes the
+    /// error dialog. Discard the old selection and show the cause after login loads.
+    fn end_tbc_login(&mut self, reason: String) {
+        self.state = ScreenState::Idle;
+        self.auth_final = false;
+        self.op = Operation::default();
+        self.connected = false;
+        self.realm = None;
+        self.selected = None;
+        self.holder.clear();
+        self.holder_moved = true;
+        self.roster.clear();
+        self.roster_loaded = false;
+        self.characters = 0;
+        self.login_out.push(GlueLogin::Disconnect);
+        self.outbox.push(Outgoing::Teardown);
+        if !self.screen.eq_ignore_ascii_case("login") {
+            self.outbox.push(Outgoing::Screen("login"));
+        }
+        self.terminal_after_login = Some(reason);
+        self.disconnect_after_login = 2;
+    }
+
+    /// The login screen closes old dialogs as it initializes. Display the
+    /// terminal cause once on its next frame, or request the usual fallback.
+    fn tick_disconnect_dialog(&mut self) -> bool {
+        let ready = self.disconnect_after_login == 1;
+        self.disconnect_after_login = self.disconnect_after_login.saturating_sub(1);
+        if !ready || self.state != ScreenState::Idle {
+            return false;
+        }
+        if let Some(reason) = self.terminal_after_login.take() {
+            self.open("OKAY", Some(Text::Raw(reason)));
+            return false;
+        }
+        true
+    }
+
     /// A failure before the roster.
     fn on_failed(&mut self, msg: &LoginFailedMessage) {
         match self.state {
@@ -1398,7 +1441,7 @@ impl GlueMgr {
             return;
         }
         self.connected = false;
-        if !session_over {
+        if !session_over || self.terminal_after_login.is_some() {
             return;
         }
         let was_connect = self.state == ScreenState::Connect;
@@ -2159,6 +2202,15 @@ enum News {
     CharLoginFailed(u8),
 }
 
+/// The same frame can contain a world acknowledgement, roster and a disconnect
+/// for the already closed session. Only its terminal cause belongs on screen.
+fn tbc_terminal_reason(news: &[News]) -> Option<&str> {
+    news.iter().find_map(|item| match item {
+        News::Failed(msg) if msg.terminal && msg.refusal.is_none() => Some(msg.reason.as_str()),
+        _ => None,
+    })
+}
+
 /// The native login's messages since the last idle, in the order the manager takes them: the
 /// logon's own first, its list ending it ahead of the connect that list answers.
 fn read_news(mut news: LoginNews, abandon: Option<Res<crate::net::LoginAbandon>>) -> Vec<News> {
@@ -2243,8 +2295,15 @@ pub(crate) fn drive_glue_mgr(world: &mut World) {
         // The glue manager's idle arm for the Scan.dll check.
         crate::ui_script::safe_world::lend(world, |s| s.run_glue_scan_tick());
     }
-    let news = crate::script_calls::step_ran(world.run_system_cached(read_news));
-    for item in news.unwrap_or_default() {
+    let mut news =
+        crate::script_calls::step_ran(world.run_system_cached(read_news)).unwrap_or_default();
+    if super::reference_ui::is_tbc() {
+        if let Some(reason) = tbc_terminal_reason(&news) {
+            step(world, |_, mgr, _| mgr.end_tbc_login(reason.to_owned()));
+            news.clear();
+        }
+    }
+    for item in news {
         step(world, |world, mgr, _| match item {
             News::Stage(stage) => mgr.on_stage(stage, glue_up),
             News::CharResult(action, code) => mgr.on_char_result(action, code),
@@ -2278,13 +2337,10 @@ pub(crate) fn drive_glue_mgr(world: &mut World) {
         });
     }
     step(world, |_, mgr, _| mgr.tick());
-    if glue_up {
-        let ready = with_mgr(world, |_, mgr| {
-            let ready = mgr.disconnect_after_login == 1;
-            mgr.disconnect_after_login = mgr.disconnect_after_login.saturating_sub(1);
-            ready && mgr.state == ScreenState::Idle
-        });
-        if ready == Some(true) {
+    if glue_up && world.resource::<GlueMgr>().disconnect_after_login != 0 {
+        let mut fallback = false;
+        step(world, |_, mgr, _| fallback = mgr.tick_disconnect_dialog());
+        if fallback {
             super::safe_world::lend(world, |script| {
                 if let Err(e) = script.run(
                     "if AccountLogin:IsVisible() and not GlueDialog:IsVisible() then GlueDialog_Show('DISCONNECTED') end",

@@ -7,7 +7,6 @@ use std::net::{TcpListener, TcpStream};
 use std::thread;
 
 use benilla_protocol::messages::{self, opcode};
-use benilla_protocol::warden::WardenServerStreams;
 use benilla_protocol::{WardenRefused, WorldAuthReject, WorldSession};
 use benilla_srp::wotlk_header::WotlkHeaderCrypto;
 use benilla_srp::SESSION_KEY_LENGTH;
@@ -245,10 +244,7 @@ fn packets_ahead_of_the_auth_response_are_skipped() {
 /// A Warden module benilla has no keys for ends the handshake with the reason.
 #[test]
 fn a_warden_module_benilla_cannot_answer_is_refused_at_the_handshake() {
-    let mut module_use = vec![0u8];
-    module_use.extend_from_slice(&[0xee; 32]);
-    module_use.extend_from_slice(&100u32.to_le_bytes());
-    let body = WardenServerStreams::new(&SESSION_KEY).seal(&module_use);
+    let body = b"legacy-unsupported".to_vec();
     let (addr, _seen) = fake_server(vec![(opcode::SMSG_WARDEN_DATA, body)], vec![]);
     let Err(err) = WorldSession::connect(&addr, "one", SESSION_KEY, REALM_ID) else {
         panic!("an unanswerable Warden module must not yield a session");

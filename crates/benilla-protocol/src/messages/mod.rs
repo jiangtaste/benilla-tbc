@@ -170,7 +170,7 @@ pub use client::{
     channel_kick, channel_list, channel_moderate, channel_moderator, channel_mute, channel_owner,
     channel_password, channel_set_owner, channel_unban, channel_unmoderator, channel_unmute,
     char_create, chat_ignored, collision_height_ack, creature_query, force_speed_ack, full_guid,
-    join_channel, join_channel_wotlk, knock_back_ack, leave_channel, leave_channel_wotlk,
+    join_channel, join_channel_with_id, knock_back_ack, leave_channel, leave_channel_with_id,
     messagechat, messagechat_channel, messagechat_kind, messagechat_whisper, move_flag_ack,
     move_spline_done, move_time_skipped, movement, pet_name_query, ping, played_time, query_time,
     random_roll, teleport_ack, text_emote, time_sync_resp,

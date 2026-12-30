@@ -1,4 +1,4 @@
-//! The query caches on disk: 12340's nine persisted caches as `Cache\WDB\<locale>\*.wdb`
+//! The query caches on disk: the legacy query files as `Cache\WDB\<locale>\*.wdb`
 //! ([`crate::local_state::wdb_dir`]), in the reference's own bytes ([`codec`]).
 //!
 //! As the reference: every file loads once at start (`0x635060`) and is rewritten whole once at
@@ -8,7 +8,6 @@
 //!
 //! A loaded record reaches the game as the answer it was: its response is rebuilt and run through
 //! the same handler table as the wire's, so nothing asks again for what the file already holds.
-//! The item names and the Warden modules, which benilla never asks for, ride along untouched.
 
 pub(crate) mod codec;
 
@@ -41,7 +40,7 @@ pub(crate) trait Persisted: Resource {
     fn drop_persisted(&mut self);
 }
 
-/// The nine files' records, in [`KINDS`] order, and where they live.
+/// The files' records, in [`KINDS`] order, and where they live.
 #[derive(Resource, Default)]
 pub(crate) struct WdbCaches {
     /// The mounted locale, which names the folder and fills each header; `None` with no install.
@@ -89,8 +88,6 @@ fn load() -> WdbCaches {
             }
         }
     }
-    // The modules go to Warden's cache, which the IO thread adds downloads to.
-    crate::warden::seed_modules(caches.file_mut(&codec::WARDEN).entries());
     let total: usize = caches.files.iter().map(WdbFile::len).sum();
     info!("wdb: {total} cached answers from {}", dir.display());
     caches
@@ -148,7 +145,6 @@ fn on_cache_version(In(ev): In<SessionEvent>, world: &mut World) {
         return;
     }
     info!("wdb: the server's cache version is {version}; the cached answers are dropped");
-    crate::warden::drop_modules();
     drop_persisted::<crate::names::NameCache>(world);
     drop_persisted::<crate::go_templates::GameObjectTemplates>(world);
     drop_persisted::<crate::items::Items>(world);
@@ -181,18 +177,7 @@ fn save(caches: Option<Res<WdbCaches>>) {
         return;
     }
     let code = codec::locale_code(locale);
-    // The modules as Warden's cache holds them, downloads included.
-    let mut warden = WdbFile::default();
-    warden.server_version = caches.files[KINDS.len() - 1].server_version;
-    for (id, body) in crate::warden::module_records() {
-        warden.insert(id, body);
-    }
     for (kind, file) in KINDS.iter().zip(caches.files.iter()) {
-        let file = if *kind == codec::WARDEN {
-            &warden
-        } else {
-            file
-        };
         let path = dir.join(kind.file);
         if let Err(e) = std::fs::write(&path, file.encode(kind, code)) {
             warn!("wdb: cannot write {}: {e}", path.display());

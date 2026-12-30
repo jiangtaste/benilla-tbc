@@ -166,40 +166,6 @@ fn install_from(install_dir: Option<PathBuf>, data: Option<PathBuf>) -> Option<P
     }
 }
 
-/// The install's `Wow.exe`, or `None` when the install root has none: the reference executable the
-/// Warden memory checks read, never written and never run.
-pub fn wow_exe() -> Option<PathBuf> {
-    let root = wow_install()?;
-    ["Wow.exe", "WoW.exe", "wow.exe"]
-        .iter()
-        .map(|name| root.join(name))
-        .find(|p| p.is_file())
-}
-
-/// Every place [`wow_exe`] looks, for a skip message.
-pub fn wow_exe_candidates() -> Vec<PathBuf> {
-    wow_install()
-        .map(|root| vec![root.join("Wow.exe")])
-        .unwrap_or_default()
-}
-
-/// The install's `Wow.exe`, or skip this test, spelled and refused as [`wow_data_or_skip`] is.
-#[macro_export]
-macro_rules! wow_exe_or_skip {
-    () => {
-        $crate::wow_exe_or_skip!(())
-    };
-    ($ret:expr) => {
-        match $crate::wow_exe() {
-            Some(exe) => exe,
-            None => {
-                $crate::skipped("no Wow.exe in the install", &$crate::wow_exe_candidates());
-                return $ret;
-            }
-        }
-    };
-}
-
 /// The install, or skip this test: `wow_data_or_skip!()` in a `-> ()` test,
 /// `wow_data_or_skip!(None)` in a helper returning `Option`. The skip names every path tried, and
 /// under `BENILLA_REQUIRE_DATA=1` it fails instead.

@@ -273,6 +273,69 @@ fn a_world_refusal_opens_its_status_and_url() {
     ));
 }
 
+#[test]
+fn tbc_terminal_failure_retires_the_realm_picker_and_survives_disconnect() {
+    let news = [
+        News::Failed(failed(None, true)),
+        News::WorldAuth(realm("Old"), 42),
+        News::Disconnected(DisconnectedMessage::new("lost".into(), SessionEnd::Lost)),
+    ];
+    for state in [
+        ScreenState::Connect,
+        ScreenState::CharList,
+        ScreenState::EnterWorld,
+    ] {
+        let mut m = accepted();
+        m.state = state;
+        m.screen = "charselect".into();
+        m.connected = state != ScreenState::Connect;
+        m.holder = vec![realm("Old")];
+        m.selected = Some(realm("Old"));
+        m.end_tbc_login(tbc_terminal_reason(&news).unwrap().to_owned());
+        m.on_disconnected(SessionEnd::Lost, true, 0);
+        m.tick();
+        assert_eq!(m.state, ScreenState::Idle);
+        assert!(!m.connected && m.holder.is_empty() && m.selected.is_none());
+        let (login, park) = m.take_asks();
+        assert!(matches!(login.as_slice(), [GlueLogin::Disconnect]));
+        assert!(park.is_empty());
+        assert_eq!(m.outbox, [Outgoing::Teardown, Outgoing::Screen("login")]);
+        m.outbox.clear();
+        assert!(!m.tick_disconnect_dialog());
+        assert!(m.outbox.is_empty());
+        assert!(!m.tick_disconnect_dialog());
+        assert!(!m.tick_disconnect_dialog());
+        assert_eq!(
+            m.outbox,
+            [Outgoing::Open {
+                which: "OKAY",
+                text: Some(Text::Raw("test".into())),
+                data: None,
+            }]
+        );
+    }
+}
+
+#[test]
+fn tbc_terminal_dialog_never_replaces_a_fresh_attempt_or_a_regular_failure() {
+    assert!(tbc_terminal_reason(&[News::Failed(failed(None, false))]).is_none());
+    assert!(
+        tbc_terminal_reason(&[News::Failed(failed(Some(LoginRefusal::World(0x0d)), true))])
+            .is_none()
+    );
+    let mut m = accepted();
+    m.screen = "login".into();
+    m.end_tbc_login("old".into());
+    assert_eq!(m.outbox, [Outgoing::Teardown]);
+    m.begin_logon();
+    assert!(m.terminal_after_login.is_none());
+    assert!(!m.tick_disconnect_dialog());
+    m.state = ScreenState::Idle;
+    m.disconnect_after_login = 2;
+    assert!(!m.tick_disconnect_dialog());
+    assert!(m.tick_disconnect_dialog());
+}
+
 /// The world connect re-texts the dialog from its operation each frame: nothing while the connect
 /// runs, `RESPONSE_CONNECTED` when it completes, nothing while the authentication runs, then
 /// `AUTH_OK` and the character screen.

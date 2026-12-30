@@ -20,12 +20,17 @@ mod movement;
 mod reader;
 mod session;
 mod tbc_entry;
+mod tbc_warden;
 mod writer;
 
 pub use movement::client_uptime_ms;
 pub use reader::WorldReader;
 pub use session::{WorldAuthReject, WorldConnectEvent, WorldSession};
-pub use tbc_entry::{TbcWardenRequired, TbcWorldEntry, TbcWorldWriter};
+pub use tbc_entry::{TbcWorldEntry, TbcWorldWriter};
+pub use tbc_warden::{
+    TbcImageCheck, TbcIntegrityFailed, TbcVerifiedImage, TbcWardenProvider, TbcWardenRefused,
+    TbcWardenRequired, TbcWardenSession,
+};
 
 pub use writer::WorldWriter;
 
@@ -35,7 +40,7 @@ pub const WORLD_PORT: u16 = 8085;
 /// Read and decrypt one packet, unparsed: its opcode and body. `decrypter` is `None` only for
 /// `SMSG_AUTH_CHALLENGE`.
 pub(super) fn recv_raw(
-    stream: &mut TcpStream,
+    stream: &mut impl Read,
     decrypter: Option<&mut Decrypter>,
 ) -> Result<(u16, Vec<u8>)> {
     let (body_len, opcode) = cipher::read_server_header(stream, decrypter)

@@ -17,6 +17,8 @@ unset BENILLA_TBC_CHARACTER
 cargo run --locked -p benilla --bin benilla
 ```
 
+Set `BENILLA_TBC_LOCAL_DATA` for the default build, including unattended runs. The launcher never picks another version from `WOW_DATA` or `WOW_INSTALL`. This build includes only the [Warden interface](docs/README.en.md#warden). Use a test realm that does not require Warden.
+
 The first run compiles the dependencies. Login defaults to `127.0.0.1:3724`. The client uses the world port in the realm list, or `8085` if omitted. For SSH tunnels, set `BENILLA_TBC_AUTH_PORT` and `BENILLA_TBC_WORLD_PORT` to the local forwarded ports. Both addresses must be numeric loopback addresses.
 
 [Setup and troubleshooting](docs/README.en.md) · [Development](docs/CONTRIBUTING.en.md) · [Test checklist](docs/METHOD.en.md)
