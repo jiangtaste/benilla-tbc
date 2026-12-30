@@ -4,11 +4,13 @@
 
 Benilla TBC is an experimental client for **The Burning Crusade 2.4.3 (build 8606)** on Apple silicon Macs. It uses Rust, Bevy and Metal and supports a Simplified Chinese interface.
 
-Local testing has covered login, character creation, world entry, movement and melee combat. Some interface and gameplay features remain incomplete. This repository contains source code only. Supply your own game data and access to a test realm over loopback.
+**Development is paused. Last verified on 2026-12-30.** An existing character signed in, entered the world and rendered frames on a test realm without Warden. Some UI and gameplay features remain incomplete. See [test coverage and how to resume](docs/METHOD.en.md#resuming-development).
 
 ## Quick start
 
-Install Rust and the Xcode Command Line Tools. From the repository root, set the path to your 2.4.3 `Data` directory and the installed locale.
+This repository contains source code only. Supply your own 2.4.3 data and a test realm reachable over loopback. The client includes only the [Warden interface](docs/README.en.md#warden), so use a realm that does not require Warden.
+
+Install Rust and the Xcode Command Line Tools. From the repository root, set the path to your `Data` directory and the installed locale.
 
 ```sh
 export BENILLA_TBC_LOCAL_DATA="/path/to/TBC/Data"
@@ -16,8 +18,6 @@ export BENILLA_TBC_LOCALE=enUS
 unset BENILLA_TBC_CHARACTER
 cargo run --locked -p benilla --bin benilla
 ```
-
-Set `BENILLA_TBC_LOCAL_DATA` for the default build, including unattended runs. The launcher never picks another version from `WOW_DATA` or `WOW_INSTALL`. This build includes only the [Warden interface](docs/README.en.md#warden). Use a test realm that does not require Warden.
 
 The first run compiles the dependencies. Login defaults to `127.0.0.1:3724`. The client uses the world port in the realm list, or `8085` if omitted. For SSH tunnels, set `BENILLA_TBC_AUTH_PORT` and `BENILLA_TBC_WORLD_PORT` to the local forwarded ports. Both addresses must be numeric loopback addresses.
 

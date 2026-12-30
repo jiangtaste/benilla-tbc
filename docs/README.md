@@ -14,7 +14,7 @@ Data/
     └── locale-zhCN.MPQ
 ```
 
-默认构建和无人值守测试均使用该目录。`standalone` 构建只检查可执行文件旁的 `Data`。两种方式都要求 8606 档案。列出探针或截图场景（`WOW_PROBE=list`、`WOW_CAPTURE=list`）无需指定数据目录。
+默认构建和无人值守测试均使用该目录。仅设置 `WOW_DATA` 或 `WOW_INSTALL` 无法启动 8606 客户端。`standalone` 构建只检查可执行文件旁的 `Data`。两种方式都要求 8606 档案。列出探针或截图场景（`WOW_PROBE=list`、`WOW_CAPTURE=list`）无需指定数据目录。
 
 `BENILLA_TBC_LOCALE` 指定首选语言。客户端找不到对应语言包时，会尝试其他已安装的语言。可在[快速开始](../README.md)设置的终端环境里检查实际加载的语言和档案顺序。
 
@@ -35,24 +35,25 @@ cargo run --locked -p benilla-formats --example which_archive
 
 ## 自动登录
 
-**自动登录会选取服务器列表中的第一项。指定角色不存在时，程序会尝试创建角色。** 仅使用专用测试账号。以下命令适用于 zsh，沿用前面设置的数据目录和语言，子 shell 退出后不保留本次输入的密码。
+自动登录会选择服务器列表中的第一项。以下 zsh 示例只登录已有角色，找不到角色时会停止。仅使用专用测试账号。密码随子 shell 退出而清除。
 
 ```zsh
 cargo build --locked -p benilla --bin benilla && (
   export BENILLA_TBC_USER="test-account"
   export BENILLA_TBC_CHARACTER="Testchar"
+  export BENILLA_TBC_EXISTING_ONLY=1
   read -rs 'BENILLA_TBC_PASS?测试服密码：' || exit 1
   echo
   export BENILLA_TBC_PASS
-  ./target/debug/benilla
+  "${CARGO_TARGET_DIR:-target}/debug/benilla"
 )
 ```
 
-使用已有角色做自动登录测试时，设置 `BENILLA_TBC_EXISTING_ONLY=1`。找不到角色时客户端会停止，不发送创建请求。取消该变量后恢复自动创建。
+**未设置 `BENILLA_TBC_EXISTING_ONLY` 时，客户端会尝试创建缺失的角色。** 如需测试建角，可在子 shell 中执行 `unset BENILLA_TBC_EXISTING_ONLY`。
 
 ## 本机完整性验证
 
-macOS 启动器在登录前验证当前进程和磁盘上的签名内容。检查失败会停止启动。单独运行 `./target/debug/benilla --verify-integrity` 可离线自检，无需游戏数据或账号。
+macOS 启动器在登录前验证当前进程和磁盘上的签名内容。检查失败会停止启动。单独运行 `"${CARGO_TARGET_DIR:-target}/debug/benilla" --verify-integrity` 可离线自检，无需游戏数据或账号。
 
 要限定为指定构建，请把可信构建记录中的 40 位十六进制 `CDHash` 设置为 `BENILLA_TBC_EXPECTED_CDHASH`。格式错误或不匹配时启动失败。未设置时仅检查签名完整性，不能证明发布者身份。重新签名后应独立核对新指纹。
 

@@ -4,11 +4,13 @@
 
 Benilla TBC 是为 Apple 芯片 Mac 开发的《燃烧的远征》**2.4.3（8606）** 实验性客户端，使用 Rust、Bevy 和 Metal，支持简体中文界面。
 
-已在本机测试服验证登录、创建角色、进入世界、移动和近战。部分界面和玩法仍在适配。仓库仅提供源码，游戏数据和服务器需自行准备。
+**开发已暂停，最近一次实测为 2026-12-30。** 在不要求 Warden 的测试服上，已用现有角色登录、进入世界并完成画面采样。部分界面和玩法尚未完成。详见[验证范围与恢复步骤](docs/METHOD.md#恢复开发)。
 
 ## 快速开始
 
-准备好 Rust、Xcode 命令行工具、2.4.3 的 `Data` 目录和可通过回环地址连接的测试服。在仓库根目录执行以下命令，按实际情况修改路径和语言。
+仓库仅提供源码。请准备 Rust、Xcode 命令行工具、2.4.3 的 `Data` 目录和可通过回环地址连接的测试服。当前仅提供 [Warden 接口](docs/README.md#warden)，请选择无需 Warden 验证的测试服。
+
+在仓库根目录执行以下命令，按实际情况修改路径和语言。
 
 ```sh
 export BENILLA_TBC_LOCAL_DATA="/path/to/TBC/Data"
@@ -16,8 +18,6 @@ export BENILLA_TBC_LOCALE=zhCN
 unset BENILLA_TBC_CHARACTER
 cargo run --locked -p benilla --bin benilla
 ```
-
-默认构建和无人值守测试都需要 `BENILLA_TBC_LOCAL_DATA`。客户端不会从 `WOW_DATA` 或 `WOW_INSTALL` 自动选择其他版本。当前仅保留 [Warden 接口](docs/README.md#warden)，请使用无需 Warden 验证的测试服。
 
 首次运行需要编译依赖。登录服默认使用 `127.0.0.1:3724`，世界服使用服务器列表返回的端口，缺省时用 `8085`。通过 SSH 隧道连接时，可用 `BENILLA_TBC_AUTH_PORT` 和 `BENILLA_TBC_WORLD_PORT` 指定本地转发端口。两者都只接受数字回环地址。
 

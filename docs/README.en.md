@@ -14,7 +14,7 @@ Data/
     └── locale-enUS.MPQ
 ```
 
-The default build uses this directory for both interactive and unattended runs. The `standalone` build uses only the `Data` directory beside the executable. Both require build 8606 archives. Listing probes or capture scenarios (`WOW_PROBE=list` or `WOW_CAPTURE=list`) needs no data path.
+The default build requires this directory for both interactive and unattended runs. Setting only `WOW_DATA` or `WOW_INSTALL` is insufficient. The `standalone` build uses only the `Data` directory beside the executable. Both require build 8606 archives. Listing probes or capture scenarios (`WOW_PROBE=list` or `WOW_CAPTURE=list`) needs no data path.
 
 `BENILLA_TBC_LOCALE` selects the preferred language. If it is unavailable, the client tries other installed locales. Use the shell from [Quick start](../README.en.md) to check which locale and archives the tool finds, in order of increasing priority.
 
@@ -35,24 +35,25 @@ For SSH tunnels, use the **local** ports. Overrides apply to this process only a
 
 ## Auto-login
 
-**Auto-login selects the first realm and tries to create the named character if it does not exist.** Use a dedicated test account. This zsh example inherits your data path and locale. The password you enter stays in the subshell and its child processes.
+Auto-login selects the first realm. This zsh example uses an existing character and stops if the character is missing. Use a dedicated test account. The password stays in the subshell and its child processes.
 
 ```zsh
 cargo build --locked -p benilla --bin benilla && (
   export BENILLA_TBC_USER="test-account"
   export BENILLA_TBC_CHARACTER="Testchar"
+  export BENILLA_TBC_EXISTING_ONLY=1
   read -rs 'BENILLA_TBC_PASS?Test server password: ' || exit 1
   echo
   export BENILLA_TBC_PASS
-  ./target/debug/benilla
+  "${CARGO_TARGET_DIR:-target}/debug/benilla"
 )
 ```
 
-Set `BENILLA_TBC_EXISTING_ONLY=1` for an auto-login test that must use an existing character. If the character is missing, the client stops before sending a creation request. Unset this variable to restore automatic creation.
+**When `BENILLA_TBC_EXISTING_ONLY` is unset, the client tries to create a missing character.** To test character creation, run `unset BENILLA_TBC_EXISTING_ONLY` in the subshell.
 
 ## Local integrity verification
 
-Before login, the macOS launcher checks the running process and signed content on disk. A failure stops startup. Run `./target/debug/benilla --verify-integrity` offline without an account or game data.
+Before login, the macOS launcher checks the running process and signed content on disk. A failure stops startup. Run `"${CARGO_TARGET_DIR:-target}/debug/benilla" --verify-integrity` offline without an account or game data.
 
 To require a particular build, set `BENILLA_TBC_EXPECTED_CDHASH` to its 40-digit hexadecimal `CDHash` from a trusted build record. A malformed or mismatched value stops startup. Without a pin, the signature check alone does not establish publisher identity. Independently verify the new fingerprint after re-signing.
 

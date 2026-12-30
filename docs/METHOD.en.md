@@ -2,6 +2,20 @@
 
 [Project home](../README.en.md) · [Development](CONTRIBUTING.en.md) · [简体中文](METHOD.md) · **English**
 
+## Resuming development
+
+The last verified revision was [`4d0a058c`](https://github.com/jiangtaste/benilla-tbc/commit/4d0a058ca1702d741c7f83b8b2d77c065615d8c0) on 2026-12-30. The test used an Apple silicon Mac, Simplified Chinese build 8606 data and a loopback tunnel to a realm with Warden disabled.
+
+| Scope | Result |
+| --- | --- |
+| Latest live test | The macOS signatures and build fingerprint matched. Account and world authentication succeeded. Auto-login selected an existing character. The client entered the world, sampled 30 frames and exited normally. The server then showed the character offline. |
+| Earlier tests | Character creation, movement and melee combat passed in earlier runs. The latest run did not repeat these checks or cover the full UI. |
+| Open limitation | Realms requiring Warden need a compatible 8606 provider. Only the interface is included. Local signature checks cannot satisfy realm verification. |
+
+1. Run the offline checks below from the repository root and rebuild with `Cargo.lock`. An installed binary may predate this revision.
+2. Check the data directory, locale and ports in [Setup](README.en.md), then run the asset tests.
+3. Repeat login and world entry with an existing character. Use the realm checklist below to verify interactions, logout and reconnection.
+
 ## Offline checks
 
 Check archive order, mixed-version directory rejection and table definitions. The protocol tests simulate login and world entry over loopback. No game installation or running server is required.
@@ -43,9 +57,9 @@ Use a build 8606 installation with only the `zhCN` locale. This subshell clears 
 
 Check that the archive report starts with `2.4.3 (8606) zhCN`. The asset tests cover maps, models, inventory icons, skills, liquid types, pet loyalty and sound catalogs. Some tests return early without a data path, so keep the archive check in the sequence.
 
-## Local server checks
+## Test realm checks
 
-Use a dedicated account on your [local test server](README.en.md). A second login may disconnect an existing session.
+Use a dedicated account and connect over [loopback or an SSH tunnel](README.en.md#login-and-ports). A second login may disconnect an existing session.
 
 | Action | Expected result |
 | --- | --- |
